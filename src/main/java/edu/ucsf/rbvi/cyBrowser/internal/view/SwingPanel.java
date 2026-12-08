@@ -39,6 +39,7 @@ import javafx.stage.Stage;
 import javafx.util.Callback;
  
 import java.io.ByteArrayInputStream;
+import java.io.StringWriter;
 import java.lang.reflect.Method;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -64,6 +65,10 @@ import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.xml.transform.Transformer;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
 
 import netscape.javascript.JSObject;
 
@@ -369,6 +374,7 @@ public class SwingPanel extends JPanel {
 						SwingUtilities.invokeLater(new Runnable() {
 							@Override 
 							public void run() {
+								System.out.println("Status: "+event.getData());
 								lblStatus.setText(event.getData());
 							}
 						});
@@ -391,7 +397,14 @@ public class SwingPanel extends JPanel {
 				engine.getLoadWorker().exceptionProperty().addListener(new ChangeListener<Throwable>() {
           @Override
           public void changed(ObservableValue<? extends Throwable> ov, Throwable t, Throwable t1) {
-            System.out.println("webEngine exception: "+t1.getMessage());
+						if (t != null) {
+							t.printStackTrace();
+							System.out.println("webEngine exception (t): "+t.getMessage());
+						}
+						if (t1 != null) {
+							t1.printStackTrace();
+							System.out.println("webEngine exception (t1): "+t1.getMessage());
+						}
           }
         });
 
@@ -417,12 +430,17 @@ public class SwingPanel extends JPanel {
 					}
 				});
 
+				engine.getLoadWorker().messageProperty().addListener(new ChangeListener<String>() {
+					@Override
+					public void changed(ObservableValue<? extends String> ov, String oldMsg, String newMsg) {
+						System.out.println("Message: "+newMsg);
+					}
+				});
+
 				engine.getLoadWorker().stateProperty().addListener(new ChangeListener<State>() {
 					@Override
 					public void changed(ObservableValue ov, State oldState, State newState) {
-						/*
-						System.out.println("webEngine result "+newState.toString());
-						*/
+						// System.out.println("webEngine result "+newState.toString());
 						if (newState == Worker.State.SUCCEEDED) {
 							// OK, set up our callback
 							JSObject jsobj = (JSObject) engine.executeScript("window");
@@ -504,7 +522,15 @@ public class SwingPanel extends JPanel {
 							};
 
 							Document doc = engine.getDocument();
-							addListenersToAnchors(doc, listener);
+							if (doc != null) {
+								try {
+									TransformerFactory tf = TransformerFactory.newInstance();
+									Transformer trans = tf.newTransformer();
+									StringWriter sw = new StringWriter();
+									trans.transform(new DOMSource(doc), new StreamResult(sw));
+								} catch (Exception e) { System.out.println("Exception: "+e.toString()); }
+								addListenersToAnchors(doc, listener);
+							}
 							enableControls();
 						} else if (newState == Worker.State.FAILED) {
 								Alert alert = new Alert(AlertType.ERROR);
@@ -522,9 +548,11 @@ public class SwingPanel extends JPanel {
 								alert.getDialogPane().setContent(text);
 								alert.showAndWait();
 						} else if (newState == Worker.State.CANCELLED) {
+							System.out.println("CANCELLED");
               if (txtURL.getText() == null || txtURL.getText().length() == 0)
 	              return;
 
+							System.out.println("txtURL = "+txtURL.getText());
 							try{
 								URL targ = new URL(txtURL.getText());
 
