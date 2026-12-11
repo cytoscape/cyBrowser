@@ -25,6 +25,7 @@ public class CyBrowserManager {
 	CytoPanelName cytoPanelName = null;
 	Map<String, CyBrowser> idMap;
 	String version = "unknown";
+	CefManager cefManager = null;
 	public static int browserCount = 1;
 
 	public CyBrowserManager(CyServiceRegistrar registrar) {
@@ -116,15 +117,15 @@ public class CyBrowserManager {
 			System.out.println("Unable to get browser for id: '"+id+"'");
 			return;
 		}
-		browser.loadURL(null); // Clear the browser
-
 		SwingUtilities.invokeLater( new Runnable() {
 			@Override
 			public void run() {
-				if (browser instanceof ResultsPanelBrowser)
+				if (browser instanceof ResultsPanelBrowser) {
 					unregisterCytoPanel((ResultsPanelBrowser)browser);
-				else if (browser instanceof SwingBrowser)
-					((SwingBrowser)browser).dispose();
+					browser.getPanel(id).dispose();
+				} else if (browser instanceof SwingBrowser) {
+					((SwingBrowser)browser).dispose();  // closes its browsers
+				}
 			}
 		});
 
@@ -133,6 +134,26 @@ public class CyBrowserManager {
 
 	public Map<String, CyBrowser> getBrowserMap() {
 		return idMap;
+	}
+
+	public void setCefManager(CefManager cefManager) { this.cefManager = cefManager; }
+	public CefManager getCefManager() { return cefManager; }
+
+	/**
+	 * Close every browser when the app stops.  Call on the EDT.  Unlike
+	 * closeBrowser this uses no services: the bundle is going away, and its
+	 * CytoPanel components are unregistered along with it.
+	 */
+	public void disposeAll() {
+		for (CyBrowser browser: new java.util.HashSet<CyBrowser>(idMap.values())) {
+			if (browser instanceof SwingBrowser) {
+				((SwingBrowser)browser).disposePanels();
+				((SwingBrowser)browser).dispose();
+			} else if (browser instanceof ResultsPanelBrowser) {
+				browser.getPanel(null).dispose();
+			}
+		}
+		idMap.clear();
 	}
 
 	public void setVersion(String v) { this.version = v; }

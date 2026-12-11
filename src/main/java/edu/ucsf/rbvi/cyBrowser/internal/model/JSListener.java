@@ -2,10 +2,7 @@ package edu.ucsf.rbvi.cyBrowser.internal.model;
 
 import java.util.Properties;
 
-import javafx.application.Platform;
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.command.StringToModel;
@@ -22,7 +19,7 @@ import org.apache.log4j.Logger;
 
 
 public abstract class JSListener {
-	protected WebEngine engine;
+	protected Bridge bridge;
 	protected String callback;
 
 	public enum ListenerType {
@@ -53,22 +50,13 @@ public abstract class JSListener {
 
 	};
 
-	JSListener(WebEngine engine, String callback) {
-		this.engine = engine;
+	JSListener(Bridge bridge, String callback) {
+		this.bridge = bridge;
 		this.callback = callback;
 	}
 
 	protected void doCallback(String callback, final String json) {
-		Platform.runLater(new Runnable() {
-			@Override 
-			public void run() {
-				JSObject windowObject = (JSObject)engine.executeScript("window");
-				if (json != null)
-					windowObject.call(callback, json);
-				else
-					windowObject.call(callback);
-			}
-		});
+		bridge.callJS(callback, json);
 	}
 
 }

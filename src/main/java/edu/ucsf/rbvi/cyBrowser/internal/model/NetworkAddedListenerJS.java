@@ -1,8 +1,6 @@
 package edu.ucsf.rbvi.cyBrowser.internal.model;
 
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.model.CyNetwork;
@@ -15,8 +13,8 @@ import org.apache.log4j.Logger;
 
 public class NetworkAddedListenerJS extends JSListener implements NetworkAddedListener {
 
-	NetworkAddedListenerJS(WebEngine engine, String callback) {
-		super(engine, callback);
+	NetworkAddedListenerJS(Bridge bridge, String callback) {
+		super(bridge, callback);
 	}
 
 	@Override

@@ -17,10 +17,13 @@ import static org.cytoscape.work.ServiceProperties.TOOLTIP_LONG_DESCRIPTION;
 import static org.cytoscape.work.ServiceProperties.TOOL_BAR_GRAVITY;
 
 import java.awt.Font;
+import java.io.File;
 import java.util.Properties;
 
 import javax.swing.Icon;
+import javax.swing.SwingUtilities;
 
+import org.cytoscape.application.CyApplicationConfiguration;
 import org.cytoscape.application.swing.CySwingApplication;
 import org.cytoscape.service.util.AbstractCyActivator;
 import org.cytoscape.service.util.CyServiceRegistrar;
@@ -30,6 +33,7 @@ import org.cytoscape.work.TaskFactory;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
 
+import edu.ucsf.rbvi.cyBrowser.internal.model.CefManager;
 import edu.ucsf.rbvi.cyBrowser.internal.model.CyBrowserManager;
 import edu.ucsf.rbvi.cyBrowser.internal.tasks.CloseBrowserTaskFactory;
 import edu.ucsf.rbvi.cyBrowser.internal.tasks.NativeBrowserTaskFactory;
@@ -46,6 +50,9 @@ public class CyActivator extends AbstractCyActivator {
 
 	private static float LARGE_ICON_FONT_SIZE = 28f;
 	private static int LARGE_ICON_SIZE = 32;
+
+	private CyBrowserManager manager = null;
+	private CefManager cefManager = null;
 
 	@Override
 	public void start(BundleContext bc) {
@@ -65,10 +72,18 @@ public class CyActivator extends AbstractCyActivator {
 		// Get a handle on the CyServiceRegistrar
 		CyServiceRegistrar registrar = getService(bc, CyServiceRegistrar.class);
 
-		CyBrowserManager manager = new CyBrowserManager(registrar);
+		manager = new CyBrowserManager(registrar);
 
 		String version = bc.getBundle().getVersion().toString();
 		manager.setVersion(version);
+
+		// Chromium: extract the bundled natives now (once) so the first browser opens quickly
+		CyApplicationConfiguration appConfig = getService(bc, CyApplicationConfiguration.class);
+		File appDir = appConfig.getAppConfigurationDirectoryLocation(CyActivator.class);
+		cefManager = new CefManager(appDir, version);
+		manager.setCefManager(cefManager);
+		if (haveGUI)
+			cefManager.installAsync();
 
 		IconManager iconManager = getService(bc, IconManager.class);
 		Font iconFont = IconUtil.getIconFont(LARGE_ICON_FONT_SIZE);
@@ -215,4 +230,34 @@ public class CyActivator extends AbstractCyActivator {
 
 	}
 
+
+	@Override
+	public void shutDown() {
+		// Close our browsers and Chromium while the bundle's classes are still
+		// loadable.  Both run on the EDT, where Chromium's message loop runs.
+		Runnable close = () -> {
+			try {
+				if (manager != null)
+					manager.disposeAll();
+			} finally {
+				if (cefManager != null)
+					cefManager.shutdown();
+			}
+		};
+		if (SwingUtilities.isEventDispatchThread()) {
+			close.run();
+		} else {
+			// Bounded wait, in case the EDT is itself waiting on the shutdown
+			java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+			SwingUtilities.invokeLater(() -> { try { close.run(); } finally { done.countDown(); } });
+			try {
+				done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			if (cefManager != null)
+				cefManager.awaitTermination(5000);
+		}
+		super.shutDown();
+	}
 }

@@ -1,8 +1,6 @@
 package edu.ucsf.rbvi.cyBrowser.internal.model;
 
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.application.events.SetCurrentNetworkViewEvent;
@@ -15,8 +13,8 @@ import org.apache.log4j.Logger;
 
 public class CurrentNetworkViewListenerJS extends JSListener implements SetCurrentNetworkViewListener {
 
-	CurrentNetworkViewListenerJS(WebEngine engine, String callback) {
-		super(engine, callback);
+	CurrentNetworkViewListenerJS(Bridge bridge, String callback) {
+		super(bridge, callback);
 	}
 
 	@Override

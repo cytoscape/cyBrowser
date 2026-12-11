@@ -2,17 +2,24 @@ package edu.ucsf.rbvi.cyBrowser.internal.model;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executors;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import javafx.application.Platform;
-import javafx.scene.web.WebEngine;
+import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.SwingUtilities;
 
-import netscape.javascript.JSObject;
-
+import org.apache.log4j.Logger;
+import org.cef.browser.CefBrowser;
+import org.cef.browser.CefFrame;
+import org.cef.callback.CefQueryCallback;
+import org.cef.handler.CefMessageRouterHandlerAdapter;
+import org.cytoscape.application.CyUserLog;
 import org.cytoscape.command.CommandExecutorTaskFactory;
 import org.cytoscape.command.StringToModel;
 import org.cytoscape.model.CyNetwork;
@@ -24,23 +31,59 @@ import org.cytoscape.work.TaskIterator;
 import org.cytoscape.work.TaskObserver;
 import org.cytoscape.work.json.JSONResult;
 
-import org.cytoscape.application.CyUserLog;
-import org.apache.log4j.Logger;
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import edu.ucsf.rbvi.cyBrowser.internal.view.SwingBrowser;
 
-public class Bridge {
-	private final WebEngine engine;
-	private final CommandExecutorTaskFactory commandTaskFactory;
-	private final StringToModel stringToModel;
-	private final SynchronousTaskManager taskManager;
-	private final CyServiceRegistrar registrar;
-	private final SwingBrowser parent;
-	private List<JSListener> listeners;
+/**
+ * The window.cybrowser object seen by web pages.
+ *
+ * Pages call into Java through Chromium's message router (window.cefQuery):
+ * {@link #SHIM} defines window.cybrowser with the same methods the JavaFX
+ * version exposed, each of which sends {"method":..., "args":[...]} to
+ * {@link #onQuery}.  Callbacks are named global functions (or, new with JCEF,
+ * function objects) that Java calls with {@link #callJS}.
+ */
+public class Bridge extends CefMessageRouterHandlerAdapter {
+	// Injected into the main frame each time a page finishes loading
+	public static final String SHIM = String.join("\n",
+		"(function() {",
+		"  if (window.cybrowser && window.cybrowser.__jcef) return;",
+		"  var nextCallback = 0;",
+		"  function cb(f) {",
+		"    if (typeof f !== 'function') return f == null ? null : String(f);",
+		"    var name = '__cybrowserCallback' + (nextCallback++);",
+		"    window[name] = f;",
+		"    return name;",
+		"  }",
+		"  function call(method, args) {",
+		"    window.cefQuery({request: JSON.stringify({method: method, args: args}), persistent: false,",
+		"      onSuccess: function() {},",
+		"      onFailure: function(code, msg) { console.error('cybrowser.' + method + ': ' + msg); }});",
+		"  }",
+		"  window.cybrowser = {",
+		"    __jcef: true,",
+		"    log: function(text) { call('log', [String(text)]); },",
+		"    cyLog: function(text) { call('cyLog', [String(text)]); },",
+		"    executeCyCommand: function(command) { call('executeCyCommand', [command]); },",
+		"    executeCyCommandWithResults: function(command, callback) {",
+		"      call('executeCyCommandWithResults', [command, cb(callback)]); },",
+		"    downloadFile: function(href, fileName) { call('downloadFile', [href, fileName == null ? null : fileName]); },",
+		"    registerSelectionListeners: function(types, network, callback) {",
+		"      call('registerSelectionListeners', [String(types), network == null ? null : network, cb(callback)]); },",
+		"    registerListeners: function(types, callback) { call('registerListeners', [String(types), cb(callback)]); },",
+		"    clearListeners: function() { call('clearListeners', []); }",
+		"  };",
+		"})();");
 
-	final Logger logger = Logger.getLogger(CyUserLog.NAME);
+	private static final String RESULT_METHOD = "__result";
+	private static final long EVAL_TIMEOUT_SECONDS = 30;
 
-	// Shared pool for running commands off the JavaFX thread.  A cached pool
+	// Shared pool for running commands off the UI thread.  A cached pool
 	// reuses idle threads (which exit after 60s) so we don't leak a thread per
 	// command, while still letting commands run concurrently.  Daemon threads
 	// so they never hold up Cytoscape shutdown.
@@ -50,9 +93,24 @@ public class Bridge {
 		t.setDaemon(true);
 		return t;
 	});
-	
-	public Bridge(final WebEngine engine, final CyServiceRegistrar registrar, final SwingBrowser parent) {
-		this.engine = engine;
+
+	private static final Gson gson = new Gson();
+
+	private final CefBrowser browser;
+	private final CommandExecutorTaskFactory commandTaskFactory;
+	private final StringToModel stringToModel;
+	private final SynchronousTaskManager taskManager;
+	private final CyServiceRegistrar registrar;
+	private SwingBrowser parent;
+	private final List<JSListener> listeners;
+
+	private final AtomicLong evalCount = new AtomicLong();
+	private final Map<Long, CompletableFuture<String>> pendingEvals = new ConcurrentHashMap<>();
+
+	final Logger logger = Logger.getLogger(CyUserLog.NAME);
+
+	public Bridge(final CefBrowser browser, final CyServiceRegistrar registrar, final SwingBrowser parent) {
+		this.browser = browser;
 		this.parent = parent;
 
 		// Get the services we'll need
@@ -63,18 +121,119 @@ public class Bridge {
 		this.registrar = registrar;
 	}
 
-  // Hook to pick up console.log messages from javascript.  Note
-  // that this can be overridden by users
-  public void log(String text) {
-    // System.out.println("Browser console.log: "+text);
-    logger.info("cyBrowser: "+text);
-  }
+	// The browser can be moved between a window and a CytoPanel
+	public void setParent(SwingBrowser parent) { this.parent = parent; }
+
+	/*
+	 * JS -> Java
+	 */
+	@Override
+	public boolean onQuery(CefBrowser browser, CefFrame frame, long queryId, String request,
+	                       boolean persistent, CefQueryCallback callback) {
+		String method;
+		JsonArray args;
+		try {
+			JsonObject obj = JsonParser.parseString(request).getAsJsonObject();
+			method = obj.get("method").getAsString();
+			args = obj.has("args") ? obj.getAsJsonArray("args") : new JsonArray();
+		} catch (Exception e) {
+			return false; // Not ours: let another router handler have it
+		}
+
+		try {
+			switch (method) {
+				case "log": log(arg(args, 0)); break;
+				case "cyLog": cyLog(arg(args, 0)); break;
+				case "executeCyCommand": executeCyCommand(arg(args, 0)); break;
+				case "executeCyCommandWithResults": executeCyCommandWithResults(arg(args, 0), arg(args, 1)); break;
+				case "downloadFile": downloadFile(arg(args, 0), arg(args, 1)); break;
+				case "registerSelectionListeners": registerSelectionListeners(arg(args, 0), arg(args, 1), arg(args, 2)); break;
+				case "registerListeners": registerListeners(arg(args, 0), arg(args, 1)); break;
+				case "clearListeners": clearListeners(); break;
+				case RESULT_METHOD: {
+					CompletableFuture<String> f = pendingEvals.remove(Long.parseLong(arg(args, 0)));
+					if (f != null) f.complete(arg(args, 1));
+					break;
+				}
+				default:
+					callback.failure(404, "Unknown method "+method);
+					return true;
+			}
+			callback.success("");
+		} catch (Exception e) {
+			logger.error("CyBrowser: error in cybrowser."+method+": "+e.getMessage());
+			callback.failure(500, String.valueOf(e.getMessage()));
+		}
+		return true;
+	}
+
+	private static String arg(JsonArray args, int i) {
+		if (i >= args.size()) return null;
+		JsonElement e = args.get(i);
+		return e == null || e.isJsonNull() ? null : e.getAsString();
+	}
+
+	/*
+	 * Java -> JS
+	 */
+
+	/** Call the global function named callback, with an optional string argument */
+	public void callJS(String callback, String arg) {
+		if (callback == null) return;
+		String js = "(function(){var f=window["+gson.toJson(callback)+"];"+
+		            "if(typeof f==='function'){f("+(arg == null ? "" : gson.toJson(arg))+");}"+
+		            "else{console.error('cybrowser: no callback function '+"+gson.toJson(callback)+");}})();";
+		browser.executeJavaScript(js, "cybrowser://callback", 0);
+	}
+
+	/**
+	 * Evaluate script in the page and return String(result), waiting for a promise
+	 * if that's what the script returns.  Must not be called on the EDT, which runs
+	 * Chromium's message loop.
+	 */
+	public String evaluate(String script) {
+		if (SwingUtilities.isEventDispatchThread()) {
+			logger.warn("CyBrowser: can't wait for a script result on the UI thread; running it without a result");
+			browser.executeJavaScript(script, browser.getURL(), 0);
+			return null;
+		}
+
+		long id = evalCount.incrementAndGet();
+		CompletableFuture<String> result = new CompletableFuture<>();
+		pendingEvals.put(id, result);
+		String send = "function(v){window.cefQuery({request:JSON.stringify({method:'"+RESULT_METHOD+"',args:['"+id+"',v]})});}";
+		String js = "(function(){var send="+send+";var r;"+
+		            "try{r=(0,eval)("+gson.toJson(script)+");}catch(e){send('Error: '+e);return;}"+
+		            "Promise.resolve(r).then(function(v){send(v===undefined||v===null?null:String(v));},"+
+		            "function(e){send('Error: '+e);});})();";
+		browser.executeJavaScript(js, "cybrowser://send", 0);
+		try {
+			return result.get(EVAL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+		} catch (TimeoutException e) {
+			logger.error("CyBrowser: no result from script after "+EVAL_TIMEOUT_SECONDS+" seconds");
+			return null;
+		} catch (Exception e) {
+			logger.error("CyBrowser: error evaluating script: "+e.getMessage());
+			return null;
+		} finally {
+			pendingEvals.remove(id);
+		}
+	}
+
+	/*
+	 * The window.cybrowser API
+	 */
+
+	// Hook to pick up console.log messages from javascript.  Chromium's console
+	// messages also go to the log (see SwingPanel), so this is only used by pages
+	// that call cybrowser.log directly.
+	public void log(String text) {
+		logger.info("cyBrowser: "+text);
+	}
 
 	public void executeCommand(String command, String callbackMethod) {
 		TaskObserver observer = new CallbackObserver(callbackMethod);
-		// System.out.println("command = "+command);
 		logger.info("CyBrowser: executing command: '"+command+"'");
-		// SwingUtilities.invokeLater(new Runnable() {
 		Runnable runnableTask = () ->  {
 				try {
 					TaskIterator commandTasks = commandTaskFactory.createTaskIterator(observer, command);
@@ -85,13 +244,6 @@ public class Bridge {
 		};
 
 		COMMAND_EXECUTOR.submit(runnableTask);
-		/*
-		if (SwingUtilities.isEventDispatchThread()) {
-			runnableTask.run();
-		} else {
-			SwingUtilities.invokeLater(runnableTask);
-		}
-		*/
 	}
 
 	public void executeCyCommand(String command) {
@@ -100,18 +252,16 @@ public class Bridge {
 	}
 
 	public void executeCyCommandWithResults(String command, String callback) {
-		// System.out.println("Bridge: executing command: '"+command+"' with results");
 		logger.info("Bridge: executing command: '"+command+"' with results");
 		executeCommand(command, callback);
 	}
 
-  public void cyLog(String message) {
-		System.out.println(message);
-    logger.info(message);
-  }
+	public void cyLog(String message) {
+		logger.info(message);
+	}
 
 	public void downloadFile(String href, String fileName) {
-			Downloader.download(registrar, parent, href, fileName, true);
+		Downloader.download(registrar, parent, href, fileName, true);
 	}
 
 	/**
@@ -120,19 +270,17 @@ public class Bridge {
 	 * Listener types:
 	 *   * nodeSelection: node selection listener
 	 *   * edgeSelection: edge selection listener
-	 * window.cybrowser.registerListener(["nodeSelection","edgeSelection"], "myNetwork", callback); 
+	 * window.cybrowser.registerSelectionListeners("nodeSelection,edgeSelection", "myNetwork", callback);
 	 */
 	public void registerSelectionListeners(String types, String network, String callback) {
-		// for each type:
-		//   listeners.add(new JSListener(engine, type, network, listener));
-
 		CyNetwork net = null;
 		if (network != null)
 			net = stringToModel.getNetwork(network);
 		String[] typeArray = types.split(",");
 		for (String type: typeArray) {
-			JSListener listener = JSListenerFactory.createListener(registrar, engine, type, net, callback);
-			listeners.add(listener);
+			JSListener listener = JSListenerFactory.createListener(registrar, this, type.trim(), net, callback);
+			if (listener != null)
+				listeners.add(listener);
 		}
 	}
 
@@ -148,8 +296,9 @@ public class Bridge {
 	public void registerListeners(String types, String callback) {
 		String[] typeArray = types.split(",");
 		for (String type: typeArray) {
-			JSListener listener = JSListenerFactory.createListener(registrar, engine, type, callback);
-			listeners.add(listener);
+			JSListener listener = JSListenerFactory.createListener(registrar, this, type.trim(), callback);
+			if (listener != null)
+				listeners.add(listener);
 		}
 	}
 
@@ -160,36 +309,30 @@ public class Bridge {
 		listeners.clear();
 	}
 
-  class CallbackObserver implements TaskObserver {
+	/** Called when the browser goes away */
+	public void dispose() {
+		clearListeners();
+		for (CompletableFuture<String> f: pendingEvals.values())
+			f.complete(null);
+		pendingEvals.clear();
+	}
 
-    String callbackMethod;
+	class CallbackObserver implements TaskObserver {
+		String callbackMethod;
 
-    public CallbackObserver(String callbackMethod) {
-      this.callbackMethod = callbackMethod;
-    }
+		public CallbackObserver(String callbackMethod) {
+			this.callbackMethod = callbackMethod;
+		}
 
-    @Override
-    public void allFinished(FinishStatus finishStatus) {
-      // System.out.println("All tasks finished");
-    }
+		@Override
+		public void allFinished(FinishStatus finishStatus) {
+		}
 
-    @Override
-    public void taskFinished(ObservableTask task) {
-      String results = task.getResults(JSONResult.class).getJSON();
-      // System.out.println("Task "+task+" finished: "+results);
-      // logger.info("CyBrowser: results: '"+results+"'");
-      if (this.callbackMethod != null) {
-        String cb = this.callbackMethod; // 
-        Platform.runLater(new Runnable() {
-          @Override public void run() {
-            // System.out.println("Executing: "+cb+"(`"+results+"`)");
-            // We need to use templated strings to preserve newlines
-            // engine.executeScript(cb+"(`"+results+"`)");
-            JSObject jsobj = (JSObject) engine.executeScript("window");
-            jsobj.call(cb, results);
-          }
-        });
-      }
-    }
+		@Override
+		public void taskFinished(ObservableTask task) {
+			if (this.callbackMethod == null) return;
+			JSONResult json = task.getResults(JSONResult.class);
+			callJS(this.callbackMethod, json == null ? null : json.getJSON());
+		}
 	}
 }

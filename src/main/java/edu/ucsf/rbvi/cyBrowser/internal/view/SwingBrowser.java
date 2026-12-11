@@ -66,7 +66,7 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 
 		addWindowListener(new WindowAdapter() {
 			public void windowClosed(WindowEvent evt) {
-				currentPanel.loadURL(null);
+				disposePanels();
 				manager.removeBrowser(SwingBrowser.this);
 			}
 		});
@@ -101,7 +101,7 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 
 		addWindowListener(new WindowAdapter() {
 			public void windowClosed(WindowEvent evt) {
-				currentPanel.loadURL(null);
+				disposePanels();
 				manager.removeBrowser(id);
 			}
 		});
@@ -142,7 +142,7 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 	}
 
 	public void loadURL(final String url, boolean newTab, String tabID) {
-		if (!newTab || currentPanel.getURL() == null) {
+		if (!newTab || !currentPanel.hasContent()) {
 			loadURL(url);
 			if (tabID != null)
 				idMap.put(tabID, currentPanel);
@@ -182,7 +182,7 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 	}
 
 	public void loadText(final String text, boolean newTab, String tabID) {
-		if (!newTab || currentPanel.getText() == null) {
+		if (!newTab || !currentPanel.hasContent()) {
 			currentPanel.loadText(text);
 			if (tabID != null)
 				idMap.put(tabID, currentPanel);
@@ -200,6 +200,12 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 			}
 			currentPanel.loadText(text);
 		}
+	}
+
+	// Close the Chromium browsers in all of our tabs
+	public void disposePanels() {
+		for (SwingPanel panel: new java.util.HashSet<>(idMap.values()))
+			panel.dispose();
 	}
 
 	public void setTitle(String id, String title) {
@@ -259,8 +265,8 @@ public class SwingBrowser extends JFrame implements CyBrowser, ChangeListener {
 		public void actionPerformed(ActionEvent evt) {
 			SwingPanel panel = idMap.get(id);
 			if (panel != null) {
-				panel.loadURL(null);
 				tabbedPane.remove(panel);
+				panel.dispose();
 				idMap.remove(id);
 				buttonMap.remove(id);
 				manager.removeBrowser(id);

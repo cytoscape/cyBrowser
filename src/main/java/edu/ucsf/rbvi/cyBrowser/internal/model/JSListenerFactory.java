@@ -2,9 +2,7 @@ package edu.ucsf.rbvi.cyBrowser.internal.model;
 
 import java.util.Properties;
 
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.application.events.SetCurrentNetworkListener;
@@ -27,35 +25,35 @@ import org.apache.log4j.Logger;
 
 
 public class JSListenerFactory {
-	public static JSListener createListener(CyServiceRegistrar registrar, WebEngine engine, 
+	public static JSListener createListener(CyServiceRegistrar registrar, Bridge bridge, 
 	                                        String type, String callback) {
 		JSListener.ListenerType listenerType = JSListener.ListenerType.getType(type);
 		if (listenerType == null) return null;
 		switch(listenerType) {
 		case NETWORKLOADED:
 			{
-				NetworkAddedListenerJS listener = new NetworkAddedListenerJS(engine, callback);
+				NetworkAddedListenerJS listener = new NetworkAddedListenerJS(bridge, callback);
 				registrar.registerService(listener, NetworkAddedListener.class, new Properties());
 				return listener;
 			}
 		case SESSIONLOADED:
 			{
-				SessionLoadedListenerJS listener = new SessionLoadedListenerJS(engine, callback);
+				SessionLoadedListenerJS listener = new SessionLoadedListenerJS(bridge, callback);
 				registrar.registerService(listener, SessionLoadedListener.class, new Properties());
 				return listener;
 			}
 		case NODESELECTION:
 		case EDGESELECTION:
-			return createListener(registrar, engine, type, null, callback);
+			return createListener(registrar, bridge, type, null, callback);
 		case CURRENTNETWORK:
 			{
-				CurrentNetworkListenerJS listener = new CurrentNetworkListenerJS(engine, callback);
+				CurrentNetworkListenerJS listener = new CurrentNetworkListenerJS(bridge, callback);
 				registrar.registerService(listener, SetCurrentNetworkListener.class, new Properties());
 				return listener;
 			}
 		case CURRENTVIEW:
 			{
-				CurrentNetworkViewListenerJS listener = new CurrentNetworkViewListenerJS(engine, callback);
+				CurrentNetworkViewListenerJS listener = new CurrentNetworkViewListenerJS(bridge, callback);
 				registrar.registerService(listener, SetCurrentNetworkViewListener.class, new Properties());
 				return listener;
 			}
@@ -64,7 +62,7 @@ public class JSListenerFactory {
 		}
 	}
 
-	public static JSListener createListener(CyServiceRegistrar registrar, WebEngine engine, String type, 
+	public static JSListener createListener(CyServiceRegistrar registrar, Bridge bridge, String type, 
 	                                        CyNetwork network, String callback) {
 		JSListener.ListenerType listenerType = JSListener.ListenerType.getType(type);
 		if (listenerType == null) return null;
@@ -74,19 +72,19 @@ public class JSListenerFactory {
 		switch(listenerType) {
 		case NODESELECTION:
 			listenerClass = RowsSetListener.class;
-			listener = new NetworkObjectListenerJS(engine, network, callback, CyNode.class);
+			listener = new NetworkObjectListenerJS(bridge, network, callback, CyNode.class);
 			break;
 		case EDGESELECTION:
 			listenerClass = RowsSetListener.class;
-			listener = new NetworkObjectListenerJS(engine, network, callback, CyEdge.class);
+			listener = new NetworkObjectListenerJS(bridge, network, callback, CyEdge.class);
 			break;
 		case EDGEDELETION:
 			listenerClass = AboutToRemoveEdgesListener.class;
-			listener = new NetworkObjectListenerJS(engine, network, callback, CyEdge.class);
+			listener = new NetworkObjectListenerJS(bridge, network, callback, CyEdge.class);
 			break;
 		case NODEDELETION:
 			listenerClass = AboutToRemoveNodesListener.class;
-			listener = new NetworkObjectListenerJS(engine, network, callback, CyNode.class);
+			listener = new NetworkObjectListenerJS(bridge, network, callback, CyNode.class);
 			break;
 		default:
 			return null;

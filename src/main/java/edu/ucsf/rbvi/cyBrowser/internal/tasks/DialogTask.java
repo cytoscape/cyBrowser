@@ -80,6 +80,10 @@ public class DialogTask extends AbstractEmptyObservableTask {
 	}
 
 	public void run(TaskMonitor monitor) {
+		// Start Chromium here, off the UI thread: the first time takes a while
+		monitor.setStatusMessage("Starting the browser engine");
+		manager.getCefManager().getApp();
+
 		SwingUtilities.invokeLater(new Runnable() {
 			public void run() {
 				CyBrowser br = manager.getBrowser(id);

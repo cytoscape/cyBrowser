@@ -1,108 +1,88 @@
 package edu.ucsf.rbvi.cyBrowser.internal.view;
 
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
-import org.w3c.dom.events.Event;
-import org.w3c.dom.events.EventListener;
-import org.w3c.dom.events.EventTarget;
-import org.w3c.dom.html.HTMLFrameElement;
-import org.w3c.dom.html.HTMLIFrameElement;
-
-import javafx.application.Platform;
-import javafx.beans.value.ChangeListener;
-import javafx.beans.value.ObservableValue;
-import javafx.concurrent.Worker;
-import javafx.concurrent.Worker.State;
-import javafx.embed.swing.JFXPanel;
-import javafx.event.EventHandler;
-import javafx.scene.Scene;
-import javafx.scene.control.Alert;
-import javafx.scene.control.Alert.AlertType;
-import javafx.scene.control.ButtonType;
-import javafx.scene.control.ContextMenu;
-import javafx.scene.control.Dialog;
-import javafx.scene.control.Label;
-import javafx.scene.control.MenuItem;
-import javafx.scene.input.Clipboard;
-import javafx.scene.input.ClipboardContent;
-import javafx.scene.input.MouseButton;
-import javafx.scene.text.Font;
-import javafx.scene.text.FontWeight;
-import javafx.scene.text.Text;
-import javafx.scene.text.TextAlignment;
-import javafx.scene.web.WebEngine;
-import javafx.scene.web.WebEvent;
-import javafx.scene.web.WebView;
-import javafx.stage.Stage;
-import javafx.util.Callback;
- 
-import java.io.ByteArrayInputStream;
-import java.io.StringWriter;
-import java.lang.reflect.Method;
-import java.net.MalformedURLException;
-import java.net.URL;
-import java.net.URLConnection;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
+import java.io.File;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
-import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
-import javax.xml.transform.Transformer;
-import javax.xml.transform.TransformerFactory;
-import javax.xml.transform.dom.DOMSource;
-import javax.xml.transform.stream.StreamResult;
 
-import netscape.javascript.JSObject;
-
-import org.apache.http.Header;
-import org.apache.http.HttpEntity;
-import org.apache.http.HttpResponse;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-
+import org.apache.log4j.Logger;
+import org.cef.CefClient;
+import org.cef.CefSettings;
+import org.cef.browser.CefBrowser;
+import org.cef.browser.CefFrame;
+import org.cef.browser.CefMessageRouter;
+import org.cef.callback.CefBeforeDownloadCallback;
+import org.cef.callback.CefCallback;
+import org.cef.callback.CefContextMenuParams;
+import org.cef.callback.CefDownloadItem;
+import org.cef.callback.CefDownloadItemCallback;
+import org.cef.callback.CefJSDialogCallback;
+import org.cef.callback.CefMenuModel;
+import org.cef.callback.CefMenuModel.MenuId;
+import org.cef.callback.CefResourceReadCallback;
+import org.cef.handler.CefContextMenuHandlerAdapter;
+import org.cef.handler.CefDisplayHandlerAdapter;
+import org.cef.handler.CefDownloadHandlerAdapter;
+import org.cef.handler.CefJSDialogHandler.JSDialogType;
+import org.cef.handler.CefJSDialogHandlerAdapter;
+import org.cef.handler.CefLifeSpanHandlerAdapter;
+import org.cef.handler.CefLoadHandler;
+import org.cef.handler.CefLoadHandlerAdapter;
+import org.cef.handler.CefRequestHandlerAdapter;
+import org.cef.handler.CefResourceHandler;
+import org.cef.handler.CefResourceHandlerAdapter;
+import org.cef.handler.CefResourceRequestHandler;
+import org.cef.handler.CefResourceRequestHandlerAdapter;
+import org.cef.misc.BoolRef;
+import org.cef.misc.IntRef;
+import org.cef.misc.StringRef;
+import org.cef.network.CefRequest;
+import org.cef.network.CefRequest.TransitionType;
+import org.cef.network.CefResponse;
+import org.cytoscape.application.CyUserLog;
 import org.cytoscape.service.util.CyServiceRegistrar;
+import org.cytoscape.util.swing.FileUtil;
 import org.cytoscape.util.swing.IconManager;
 import org.cytoscape.util.swing.OpenBrowser;
 
-import org.cytoscape.application.CyUserLog;
-import org.apache.log4j.Logger;
- 
 import edu.ucsf.rbvi.cyBrowser.internal.model.Bridge;
 import edu.ucsf.rbvi.cyBrowser.internal.model.CyBrowser;
 import edu.ucsf.rbvi.cyBrowser.internal.model.CyBrowserManager;
-import edu.ucsf.rbvi.cyBrowser.internal.model.Downloader;
 
-import static javafx.concurrent.Worker.State.FAILED;
-
+/**
+ * A browser panel: an embedded (windowed) Chromium browser plus, for browser
+ * windows, a URL bar, history buttons and a status bar.
+ *
+ * The Chromium side lives in a {@link Session} so that it can be handed from one
+ * panel to another when a browser moves between a window and a CytoPanel.
+ */
 public class SwingPanel extends JPanel {
- 
-	protected JFXPanel jfxPanel = new JFXPanel();
-	private WebEngine engine;
- 
-	private final JLabel lblStatus = new JLabel();
 
-	public static final String EVENT_TYPE_CLICK = "click";
-	public static final String EVENT_TYPE_CONTEXT_MENU = "contextmenu";
+	// HTML passed to loadText() is served from here, which gives the page a real
+	// (secure-context) origin and lets reload work
+	static final String TEXT_URL_PREFIX = "http://cybrowser.localhost/";
+	private static final AtomicInteger textCount = new AtomicInteger();
+
+	private final JLabel lblStatus = new JLabel();
 
 	private final JTextField txtURL = new JTextField();
 	private final JProgressBar progressBar = new JProgressBar();
@@ -111,32 +91,19 @@ public class SwingPanel extends JPanel {
 
 	private final CyServiceRegistrar registrar;
 	private final CyBrowserManager manager;
-	private final SwingBrowser parent;
-	private final JPanel panel;
+	private SwingBrowser parent;
 	private final boolean showURL;
 	private final boolean showDebug;
-	private String callbackMethod = null;
-	private String url = null;
-  private String loadedText = null; // This will contain the text if we're loading the browser from a text string
-	private boolean suppressLink = false;
 	private String title = null;
 
-	private String lastTitle = null;
-	private String lastText = null;
-
-	// Three class variables to help with our context menus
-	private String selection;
-	private Element anchor;
-
-	// Our javascript bridge
-	private Bridge jsBridge;
+	private Session session;
 
 	// Our ID
 	private final String id;
 
-	final Logger logger = Logger.getLogger(CyUserLog.NAME);
- 
-	public SwingPanel(CyBrowserManager manager, String id, SwingBrowser parentDialog, SwingPanel reuse, 
+	final static Logger logger = Logger.getLogger(CyUserLog.NAME);
+
+	public SwingPanel(CyBrowserManager manager, String id, SwingBrowser parentDialog, SwingPanel reuse,
 	                  boolean showURL, boolean showDebug) {
 		super(new BorderLayout());
 		this.manager = manager;
@@ -145,20 +112,35 @@ public class SwingPanel extends JPanel {
 		this.showURL = showURL;
 		this.showDebug = showDebug;
 		parent = parentDialog;
-		panel = this;
 		if (parent == null)
 			setPreferredSize(new Dimension(200, 600));
-		initComponents(reuse);
-		Platform.setImplicitExit(false);
+
+		if (reuse != null && reuse.session != null) {
+			// Take over the browser from the other panel
+			session = reuse.session;
+			reuse.session = null;
+			reuse.remove(session.ui);
+			title = reuse.title;
+		} else {
+			session = new Session(manager);
+		}
+		session.setOwner(this);
+
+		initComponents();
 	}
 
 	public String getURL() {
-		return engine.getLocation();
+		if (session == null) return null;
+		String address = session.address;
+		if (address == null || address.startsWith(TEXT_URL_PREFIX))
+			return "";
+		return address;
 	}
 
-	public Document getText() {
-		if (engine == null || engine.getDocument() == null) return null;
-		return engine.getDocument();
+	/** True if this panel has loaded something */
+	public boolean hasContent() {
+		return session != null &&
+		       (session.loadedText != null || (session.address != null && !session.address.equals("about:blank")));
 	}
 
 	public String getId() {
@@ -169,62 +151,55 @@ public class SwingPanel extends JPanel {
 		return title;
 	}
 
+	/**
+	 * Run a script in the page and return the string value of its result.
+	 * Blocks (off the EDT) until the script, or the promise it returns, finishes.
+	 */
 	public String execute(final String script) {
-		final String[] returnVal = new String[1]; // I *hate* Java sometimes...
-
-		// We're already on the Application Thread
-		if (Platform.isFxApplicationThread()) {
-			return ((JSObject) engine.executeScript(script)).toString();
-		}
-
-		// Run on the application thread
-		final CountDownLatch doneLatch = new CountDownLatch(1);
-		final WebEngine engineTemp = engine;
-		Platform.runLater(new Runnable() {
-			public void run() {
-				try {
-					Object obj = engineTemp.executeScript(script);
-					returnVal[0] = obj.toString();
-				} finally {
-					doneLatch.countDown();
-				}
-			}
-		});
-
-		try {
-			doneLatch.await();
-		} catch (InterruptedException e) {
-		}
-		return returnVal[0];
+		if (session == null) return null;
+		return session.bridge.evaluate(script);
 	}
 
-	private void initComponents(SwingPanel reuse) {
-		if (reuse == null)
-			createScene();
-		else {
-			jfxPanel = reuse.jfxPanel;
-			engine = reuse.engine;
+	public void loadText(final String text) {
+		if (session == null) return;
+		session.loadedText = text;
+		session.load(TEXT_URL_PREFIX+"page-"+textCount.incrementAndGet()+".html");
+	}
+
+	public void loadURL(final String urlToLoad) {
+		if (session == null) return;
+		session.loadedText = null;
+		if (urlToLoad == null) {
+			session.bridge.clearListeners();
+			session.load("about:blank");
+			return;
 		}
- 
+
+		String tmp = toURL(urlToLoad);
+		if (tmp == null)
+			tmp = toURL("http://" + urlToLoad);
+		if (tmp == null) {
+			logger.error("CyBrowser: invalid URL '"+urlToLoad+"'");
+			return;
+		}
+		session.load(tmp);
+	}
+
+	/** Close the browser.  Call when the panel is going away for good. */
+	public void dispose() {
+		if (session == null) return;
+		Session s = session;
+		session = null;
+		remove(s.ui);
+		s.close();
+	}
+
+	private void initComponents() {
 		if (showURL) {
-			ActionListener al = new ActionListener() {
-				@Override 
-				public void actionPerformed(ActionEvent e) {
-					loadURL(txtURL.getText());
-				}
-			};
-			ActionListener open = new ActionListener() {
-				@Override 
-				public void actionPerformed(ActionEvent e) {
-					openNativeBrowser(txtURL.getText());
-				}
-			};
-	 
-			txtURL.addActionListener(al);
+			txtURL.addActionListener(e -> loadURL(txtURL.getText()));
 
 			progressBar.setPreferredSize(new Dimension(150, 18));
-			progressBar.setStringPainted(true);
-  
+
 			JPanel topBar = new JPanel(new BorderLayout(5, 0));
 			topBar.setBorder(BorderFactory.createEmptyBorder(3, 5, 3, 5));
 			{
@@ -239,545 +214,163 @@ public class SwingPanel extends JPanel {
 			{
 				JPanel rightButtonPanel = new JPanel(new FlowLayout());
 				JButton btnGo = new JButton("Go");
-				btnGo.addActionListener(al);
+				btnGo.addActionListener(e -> loadURL(txtURL.getText()));
 				rightButtonPanel.add(btnGo);
 				if (showDebug) {
 					JButton btnBug = createBugButton();
 					rightButtonPanel.add(btnBug);
 				}
 				JButton btnOpen = new JButton("Open");
-        btnOpen.setToolTipText("Open in native browser");
-				btnOpen.addActionListener(open);
+				btnOpen.setToolTipText("Open in native browser");
+				btnOpen.addActionListener(e -> openNativeBrowser(txtURL.getText()));
 				rightButtonPanel.add(btnOpen);
 
 				topBar.add(rightButtonPanel, BorderLayout.EAST);
 			}
- 
+
 			JPanel statusBar = new JPanel(new BorderLayout(5, 0));
 			statusBar.setBorder(BorderFactory.createEmptyBorder(3, 5, 3, 5));
 			statusBar.add(lblStatus, BorderLayout.CENTER);
 			statusBar.add(progressBar, BorderLayout.EAST);
-	 
+
 			add(topBar, BorderLayout.NORTH);
 			add(statusBar, BorderLayout.SOUTH);
+
+			// Bring the controls up to date if we took over a browser
+			if (session.address != null && !session.address.startsWith(TEXT_URL_PREFIX))
+				txtURL.setText(session.address);
+			updateHistoryButtons(session.browser.canGoBack(), session.browser.canGoForward());
 		}
-		add(jfxPanel, BorderLayout.CENTER);
+		add(session.ui, BorderLayout.CENTER);
 	}
 
 	private JButton createBugButton() {
 		JButton btn = new JButton(IconManager.ICON_BUG);
 		btn.setFont(registrar.getService(IconManager.class).getIconFont(14.0f));
-		btn.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				Platform.runLater(new Runnable() {
-					@Override
-					public void run() {
-						engine.executeScript("if (!document.getElementById('FirebugLite')){E = document['createElement' + 'NS'] && document.documentElement.namespaceURI;E = E ? document['createElement' + 'NS'](E, 'script') : document['createElement']('script');E['setAttribute']('id', 'FirebugLite');E['setAttribute']('src', 'https://cdnjs.cloudflare.com/ajax/libs/firebug-lite/1.4.0/firebug-lite.min.js' + '#startOpened');E['setAttribute']('FirebugLite', '4');(document['getElementsByTagName']('head')[0] || document['getElementsByTagName']('body')[0]).appendChild(E);E = new Image;E['setAttribute']('src', 'https://cdnjs.cloudflare.com/ajax/libs/firebug-lite/1.4.0/firebug-lite.min.js' + '#startOpened');}"); 
-					}
-				});
-			}
-		});
+		btn.setToolTipText("Open developer tools");
+		btn.addActionListener(e -> { if (session != null) session.browser.openDevTools(); });
 		return btn;
 	}
 
 	private JButton createHistoryButton(String icon, int index) {
 		JButton btn = new JButton(icon);
 		btn.setFont(registrar.getService(IconManager.class).getIconFont(14.0f));
-		btn.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				Platform.runLater(new Runnable() {
-					@Override
-					public void run() {
-						engine.getHistory().go(index);
-						txtURL.setText(getUrlFromHistory());
-						enableControls();
-					}
-				});
-			}
+		btn.addActionListener(e -> {
+			if (session == null) return;
+			if (index < 0) session.browser.goBack();
+			else session.browser.goForward();
 		});
 		btn.setEnabled(false);
 		return btn;
 	}
 
-	private String getUrlFromHistory() {
-		return engine.getHistory().getEntries().get(engine.getHistory().getCurrentIndex()).getUrl();
-	}
- 
-	private void createScene() {
- 
-		Platform.runLater(new Runnable() {
-			@Override 
-			public void run() {
- 
-				WebView view = new WebView();
-				engine = view.getEngine();
-				String userAgent = engine.getUserAgent();
-				engine.setUserAgent(userAgent+" CyBrowser/"+manager.getVersion());
-
-				view.setContextMenuEnabled(false);
-
-				createContextMenu(view);
-
-				engine.titleProperty().addListener(new ChangeListener<String>() {
-					@Override
-					public void changed(ObservableValue<? extends String> observable, String oldValue, final String newValue) {
-						SwingUtilities.invokeLater(new Runnable() {
-							@Override 
-							public void run() {
-								title = newValue;
-								if (parent != null)
-									parent.setTitle(id, newValue);
-							}
-						});
-					}
-				});
- 
-				engine.setOnAlert(new EventHandler<WebEvent<String>>() {
-					@Override 
-					public void handle(final WebEvent<String> event) {
-						Dialog<Void> alert = new Dialog<>();
-						alert.setTitle("CyBrowser Alert");
-						Label txt = new Label(event.getData());
-						txt.setStyle("-fx-text-alignment: center;");
-						// alert.getDialogPane().setContentText(event.getData());
-						alert.getDialogPane().setContent(txt);
-						alert.getDialogPane().getButtonTypes().add(ButtonType.OK);
-						Stage stage = (Stage) alert.getDialogPane().getScene().getWindow();
-						stage.setAlwaysOnTop(true);
-						stage.toFront();
-						alert.showAndWait();
-					}
-				});
- 
-				engine.setConfirmHandler(new Callback<String,Boolean>() {
-					@Override 
-					public Boolean call(String message) {
-						Dialog<ButtonType> confirm = new Dialog<>();
-						confirm.setTitle("CyBrowser Confirmation");
-						confirm.getDialogPane().setContentText(message);
-						confirm.getDialogPane().getButtonTypes().addAll(ButtonType.YES, ButtonType.NO );
-						Stage stage = (Stage) confirm.getDialogPane().getScene().getWindow();
-						stage.setAlwaysOnTop(true);
-						stage.toFront();
-						Optional<ButtonType> result = confirm.showAndWait();
-						if (result.isPresent() && result.get() == ButtonType.YES)
-							return true;
-						return false;
-					}
-				});
-
-				engine.setOnStatusChanged(new EventHandler<WebEvent<String>>() {
-					@Override 
-					public void handle(final WebEvent<String> event) {
-						SwingUtilities.invokeLater(new Runnable() {
-							@Override 
-							public void run() {
-								System.out.println("Status: "+event.getData());
-								lblStatus.setText(event.getData());
-							}
-						});
-					}
-				});
- 
-				engine.locationProperty().addListener(new ChangeListener<String>() {
-					@Override
-					public void changed(ObservableValue<? extends String> ov, 
-					                    String oldValue, final String newValue) {
-						SwingUtilities.invokeLater(new Runnable() {
-							@Override 
-							public void run() {
-								txtURL.setText(newValue);
-							}
-						});
-					}
-				});
- 
-				engine.getLoadWorker().exceptionProperty().addListener(new ChangeListener<Throwable>() {
-          @Override
-          public void changed(ObservableValue<? extends Throwable> ov, Throwable t, Throwable t1) {
-						if (t != null) {
-							t.printStackTrace();
-							System.out.println("webEngine exception (t): "+t.getMessage());
-						}
-						if (t1 != null) {
-							t1.printStackTrace();
-							System.out.println("webEngine exception (t1): "+t1.getMessage());
-						}
-          }
-        });
-
-        /*
-        com.sun.javafx.webkit.WebConsoleListener.setDefaultListener(new com.sun.javafx.webkit.WebConsoleListener(){
-          @Override
-          public void messageAdded(WebView webView, String message, int lineNumber, String sourceId) {
-            System.out.println("WebConsoleListener Console: [" + sourceId + ":" + lineNumber + "] " + message);
-          }
-        });
-        */
-
-				engine.getLoadWorker().workDoneProperty().addListener(new ChangeListener<Number>() {
-					@Override
-					public void changed(ObservableValue<? extends Number> observableValue, 
-					                    Number oldValue, final Number newValue) {
-						SwingUtilities.invokeLater(new Runnable() {
-							@Override 
-							public void run() {
-								progressBar.setValue(newValue.intValue());
-							}
-						});
-					}
-				});
-
-				engine.getLoadWorker().messageProperty().addListener(new ChangeListener<String>() {
-					@Override
-					public void changed(ObservableValue<? extends String> ov, String oldMsg, String newMsg) {
-						System.out.println("Message: "+newMsg);
-					}
-				});
-
-				engine.getLoadWorker().stateProperty().addListener(new ChangeListener<State>() {
-					@Override
-					public void changed(ObservableValue ov, State oldState, State newState) {
-						// System.out.println("webEngine result "+newState.toString());
-						if (newState == Worker.State.SUCCEEDED) {
-							// OK, set up our callback
-							JSObject jsobj = (JSObject) engine.executeScript("window");
-
-							// Set member for 'window' object
-							// In Javascript access: window.cybrowser...
-							jsBridge = new Bridge(engine, registrar, parent);
-							jsobj.setMember("cybrowser", jsBridge);
-              // System.out.println("Setting console.log to our log");
-              engine.executeScript("console.log = function(message) { cybrowser.log(message); }");
-
-							// Now set up a listener for link click events
-							EventListener listener = new EventListener() {
-								@Override
-								public void handleEvent(Event ev) {
-									String domEventType = ev.getType();
-									if (domEventType.equals(EVENT_TYPE_CLICK)) {
-										if (suppressLink) {
-											if (ev.getCancelable()) {
-												ev.preventDefault();
-												ev.stopPropagation();
-											}
-											suppressLink = false;
-										} else {
-											Element aElement = (Element)ev.getTarget();
-											String href = null;
-											boolean haveDownload = false;
-											String download = null;
-											String target = null;
-
-											if (aElement.getTagName().equals("A")) {
-												href = aElement.toString();
-												haveDownload = aElement.hasAttribute("download");
-												download = aElement.getAttribute("download");
-												target = aElement.getAttribute("target");
-											} else {
-												// OK, how did we get here?
-												// We need to do this in case there's a download link wrapping
-												// an image or something
-												if (aElement.getParentNode().getNodeName().equals("A")) {
-													Element pElement = (Element)aElement.getParentNode();
-													download = pElement.getAttribute("download");
-													haveDownload = pElement.hasAttribute("download");
-													target = pElement.getAttribute("target");
-													href = pElement.toString();
-												}
-											} 
-
-											if (download == null || download.length() < 1) 
-												download = null;
-
-											if (href != null && haveDownload) {
-												downloadAction(href, download, false);
-												ev.preventDefault();
-												ev.stopPropagation();
-											} else if (href != null && href.startsWith("cycmd:")) {
-												String command = href.substring("cycmd:".length());
-												jsBridge.executeCommand(command, null);
-												ev.preventDefault();
-												ev.stopPropagation();
-											} else if (href != null && target != null && target.equalsIgnoreCase("_blank")) {
-												anchor = (Element)ev.getTarget();
-												openNewAction(true);
-												ev.preventDefault();
-												ev.stopPropagation();
-											} else {
-												CyBrowser current = manager.getBrowser(id);
-												if (current != null) {
-													lastTitle = current.getTitle(id);
-												}
-
-												if (txtURL != null) {
-													lastText = txtURL.getText();
-												}
-											}
-										}
-									}
-								}
-							};
-
-							Document doc = engine.getDocument();
-							if (doc != null) {
-								try {
-									TransformerFactory tf = TransformerFactory.newInstance();
-									Transformer trans = tf.newTransformer();
-									StringWriter sw = new StringWriter();
-									trans.transform(new DOMSource(doc), new StreamResult(sw));
-								} catch (Exception e) { System.out.println("Exception: "+e.toString()); }
-								addListenersToAnchors(doc, listener);
-							}
-							enableControls();
-						} else if (newState == Worker.State.FAILED) {
-								Alert alert = new Alert(AlertType.ERROR);
-								alert.setTitle("Load failed");
-								String alertText = "";
-								String exceptionMessage = engine.getLoadWorker().getException().getMessage();
-								if (url == null)
-									alertText = "\n\nFailed to load HTML text: "+exceptionMessage;
-								else
-									alertText = "\n\nFailed to load '"+url+"': "+exceptionMessage;
-								Text text = new Text(alertText);
-								text.setWrappingWidth(400);
-								text.setFont(Font.font("Verdana", 10));
-								alert.getDialogPane().setStyle("-fx-padding: 4px,4px,4px,4px;");
-								alert.getDialogPane().setContent(text);
-								alert.showAndWait();
-						} else if (newState == Worker.State.CANCELLED) {
-							System.out.println("CANCELLED");
-              if (txtURL.getText() == null || txtURL.getText().length() == 0)
-	              return;
-
-							System.out.println("txtURL = "+txtURL.getText());
-							try{
-								URL targ = new URL(txtURL.getText());
-
-								URLConnection conn =  targ.openConnection();
-								Map<String, List<String>> map = conn.getHeaderFields();
-								String fileName = null;
-
-								List<String> contentDisposition = map.get("Content-Disposition");
-                if (contentDisposition != null && !contentDisposition.isEmpty()) {
-				  				for (String cd: contentDisposition) {
-				  					int index = cd.indexOf("filename=");
-				  					if (index == -1) continue;
-				  					String fn = cd.substring(index+9);
-                   // is the filename quoted?
-                   if (fn.indexOf("\"") == -1) {
-                     fileName = fn;
-                   } else {
-				  					  String[] st = fn.split("\"");
-				  					  fileName = st[1];
-                   }
-				  				}
-                }
-
-								List<String> contentTypeList = map.get("Content-Type");
-								if (contentTypeList != null && !contentTypeList.isEmpty()) {
-									String contentType = contentTypeList.get(0);
-									if (contentType.equalsIgnoreCase("text/html"))
-										return;
-
-									// Downloading
-									downloadAction(txtURL.getText(), fileName, true);
-
-									// Reset our title, etc.
-									CyBrowser current = manager.getBrowser(id);
-									String title = current.getTitle(id);
-									parent.setTitle(id, lastTitle);
-									txtURL.setText(lastText);
-								}
-							} catch (Exception e) {
-                e.printStackTrace();
-								logger.error("Failed to download '"+txtURL.getText()+"': "+e.getMessage());
-							}
-						}
-					}
-				});
-				jfxPanel.setScene(new Scene(view));
-			}
-		});
-	}
-
-	private void addListenersToAnchors(Document doc, EventListener listener) {
-		// Assign our listener to all of the anchors in this document
-		{
-			NodeList nodeList = doc.getElementsByTagName("a");
-			for (int i = 0; i < nodeList.getLength(); i++) {
-				((EventTarget) nodeList.item(i)).addEventListener(EVENT_TYPE_CLICK, listener, false);
-			}
-		}
-
-		{
-			NodeList nodeList = doc.getElementsByTagName("frame");
-			for (int i = 0; i < nodeList.getLength(); i++) {
-				HTMLFrameElement element = (HTMLFrameElement)nodeList.item(i);
-				addListenersToAnchors(element.getContentDocument(), listener);
-			}
-		}
-		
-		{
-			NodeList nodeList = doc.getElementsByTagName("iframe");
-			for (int i = 0; i < nodeList.getLength(); i++) {
-				HTMLIFrameElement element = (HTMLIFrameElement)nodeList.item(i);
-				addListenersToAnchors(element.getContentDocument(), listener);
-			}
-		}
-
-		/*
-		// Ugh.  Now we need to look for frames
-		{
-			NodeList nodeList = doc.getElementsByTagName("frame");
-			for (int i = 0; i < nodeList.getLength(); i++) {
-				Class frameClass = nodeList.item(i).getClass();
-
-				HTMLFrameElement fe = (HTMLFrameElement)nodeList.item(i);
-
-				//XXX WHY DOES THIS NEEED TO BE DONE THROUGH REFLECTION??????
-				try {
-					Method getDocMethod = frameClass.getMethod("getContentDocument");
-					Object o = getDocMethod.invoke(fe);
-					addListenersToAnchors((Document)o, listener);
-				} catch (Exception iae) {
-					iae.printStackTrace();
-				}
-			}
-		}
-
-		// Ugh.  Now we need to look for iframes
-		{
-			NodeList nodeList = doc.getElementsByTagName("iframe");
-			for (int i = 0; i < nodeList.getLength(); i++) {
-				Class frameClass = nodeList.item(i).getClass();
-
-				HTMLIFrameElement fe = (HTMLIFrameElement)nodeList.item(i);
-
-				//XXX WHY DOES THIS NEEED TO BE DONE THROUGH REFLECTION??????
-				try {
-					Method getDocMethod = frameClass.getMethod("getContentDocument");
-					Object o = getDocMethod.invoke(fe);
-					addListenersToAnchors((Document)o, listener);
-				} catch (Exception iae) {
-					iae.printStackTrace();
-				}
-			}
-		}
-		*/
-	}
- 
-	public void loadText(final String text) {
-		Platform.runLater(new Runnable() {
-			@Override 
-			public void run() {
-				url = null;
-        loadedText = text;
-				engine.loadContent(text);
-				// Clear Cytoscape listeners?
-				if (jsBridge != null)
-					jsBridge.clearListeners();
-			}
-		});
-	}
-
-	public void loadURL(final String urlToLoad) {
-		Platform.runLater(new Runnable() {
-			@Override 
-			public void run() {
-        // Clear the text string (if there is one)
-        loadedText = null;
-				if (urlToLoad == null) {
-					engine.load(null);
-					if (jsBridge != null)
-						jsBridge.clearListeners();
-					return;
-				}
-
-				String tmp = toURL(urlToLoad);
- 
-				if (tmp == null) {
-					tmp = toURL("http://" + urlToLoad);
-				}
-
-				url = tmp;
-				engine.load(tmp);
-
-				// Clear Cytoscape listeners?
-				if (jsBridge != null)
-					jsBridge.clearListeners();
-				enableControls();
-			}
-		});
-	}
-
-	private void enableControls() {
+	private void updateHistoryButtons(boolean canGoBack, boolean canGoForward) {
 		if (btnBack == null || btnForward == null)
 			return;
-
-		int index = engine.getHistory().getCurrentIndex();
-		if (index > 0)
-			btnBack.setEnabled(true);
-		else
-			btnBack.setEnabled(false);
-		if (index < (engine.getHistory().getEntries().size()-1))
-			btnForward.setEnabled(true);
-		else
-			btnForward.setEnabled(false);
+		btnBack.setEnabled(canGoBack);
+		btnForward.setEnabled(canGoForward);
 	}
 
 	private static String toURL(String str) {
 		try {
-			return new URL(str).toExternalForm();
-		} catch (MalformedURLException exception) {
-				return null;
+			URI uri = new URI(str.trim());
+			if (uri.getScheme() == null) return null;
+			return uri.toURL().toExternalForm();
+		} catch (Exception exception) {
+			return null;
 		}
 	}
+
+	/*
+	 * Callbacks from the session, always on the EDT
+	 */
+
+	void onTitleChange(String newTitle) {
+		// Chromium uses the URL as the title of pages without one
+		if (newTitle == null || newTitle.startsWith(TEXT_URL_PREFIX) ||
+		    newTitle.startsWith(TEXT_URL_PREFIX.substring("http://".length())))
+			return;
+		title = newTitle;
+		if (parent != null)
+			parent.setTitle(id, newTitle);
+	}
+
+	void onAddressChange(String url) {
+		if (url.startsWith(TEXT_URL_PREFIX))
+			url = "";
+		txtURL.setText(url);
+	}
+
+	void onStatusMessage(String value) {
+		lblStatus.setText(value);
+	}
+
+	void onLoadingStateChange(boolean isLoading, boolean canGoBack, boolean canGoForward) {
+		progressBar.setIndeterminate(isLoading);
+		updateHistoryButtons(canGoBack, canGoForward);
+	}
+
+	void onLoadError(String errorText, String failedUrl) {
+		String alertText;
+		if (failedUrl == null || failedUrl.startsWith(TEXT_URL_PREFIX))
+			alertText = "Failed to load HTML text: "+errorText;
+		else
+			alertText = "Failed to load '"+failedUrl+"': "+errorText;
+		JOptionPane.showMessageDialog(this, alertText, "Load failed", JOptionPane.ERROR_MESSAGE);
+	}
+
+	void onJSDialog(JSDialogType type, String message, String defaultPrompt, CefJSDialogCallback callback) {
+		switch (type) {
+			case JSDIALOGTYPE_ALERT:
+				JOptionPane.showMessageDialog(this, message, "CyBrowser Alert", JOptionPane.INFORMATION_MESSAGE);
+				callback.Continue(true, "");
+				break;
+			case JSDIALOGTYPE_CONFIRM: {
+				int ok = JOptionPane.showConfirmDialog(this, message, "CyBrowser Confirmation", JOptionPane.YES_NO_OPTION);
+				callback.Continue(ok == JOptionPane.YES_OPTION, "");
+				break;
+			}
+			case JSDIALOGTYPE_PROMPT: {
+				Object input = JOptionPane.showInputDialog(this, message, "CyBrowser", JOptionPane.QUESTION_MESSAGE,
+				                                           null, null, defaultPrompt);
+				callback.Continue(input != null, input == null ? "" : input.toString());
+				break;
+			}
+		}
+	}
+
+	void onBeforeDownload(String suggestedName, CefBeforeDownloadCallback callback) {
+		FileUtil fileUtil = registrar.getService(FileUtil.class);
+		File file = fileUtil.getFile(SwingUtilities.getWindowAncestor(this), "Name of downloaded file",
+		                             FileUtil.SAVE, null, suggestedName, null, new ArrayList<>());
+		// Not continuing cancels the download
+		if (file != null)
+			callback.Continue(file.getAbsolutePath(), false);
+	}
+
+	/*
+	 * Actions
+	 */
 
 	private void closeAction() {
 		manager.closeBrowser(id);
 	}
 
-	private void copyLinkAction() {
-		final Clipboard clipboard = Clipboard.getSystemClipboard();
-    final ClipboardContent content = new ClipboardContent();
-    content.putString(anchor.toString());
-    clipboard.setContent(content);
+	private void copyToClipboard(String text) {
+		Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
 	}
 
-	private void openLinkAction() {
-    String url = anchor.toString();
-    openNativeBrowser(url);
-  }
-
-  private void openNativeBrowser(String url) {
-    SwingUtilities.invokeLater(new Runnable() {
-      @Override 
-      public void run() {
-        OpenBrowser nativeBrowser = registrar.getService(OpenBrowser.class);
-        nativeBrowser.openURL(url, false);
-      }
-    });
-  }
-
-	private void downloadAction() {
-		String targ = anchor.toString();
-		downloadAction(targ, null, true);
+	private void openNativeBrowser(String url) {
+		OpenBrowser nativeBrowser = registrar.getService(OpenBrowser.class);
+		nativeBrowser.openURL(url, false);
 	}
 
-	// TODO: move this code to a utility class so it can be used by Bridge
-	private void downloadAction(String targ, String fileName, boolean prompt) {
-		Downloader.download(registrar, parent, targ, fileName, prompt);
-	}
-
-	private void openNewAction(boolean openTab) {
+	void openNewAction(String url, boolean openTab) {
 		// Choose the right ID and title
 		CyBrowser current = manager.getBrowser(this.id);
-		String title = current.getTitle(this.id);
-		if (title != null)
-			title = title + " "+manager.browserCount;
+		String newTitle = current == null ? title : current.getTitle(this.id);
+		if (newTitle != null)
+			newTitle = newTitle + " "+manager.browserCount;
 
 		String newId = id + " "+manager.browserCount;
 
@@ -789,195 +382,380 @@ public class SwingPanel extends JPanel {
 		if (parent != null) {
 			if (!openTab) {
 				// Open a new window
-				SwingBrowser sb = new SwingBrowser(manager, newId, title, showDebug);
+				SwingBrowser sb = new SwingBrowser(manager, newId, newTitle, showDebug);
 				sb.setVisible(true);
 				browser = sb;
 			} else {
 				browser = parent;
-				parent.addTab(newId, title, showDebug);
+				parent.addTab(newId, newTitle, showDebug);
 			}
 		} else {
 			// Open a new tab
-			browser = new ResultsPanelBrowser(manager, newId, title);
+			browser = new ResultsPanelBrowser(manager, newId, newTitle);
 			manager.registerCytoPanel((ResultsPanelBrowser)browser, true);
 		}
 		manager.addBrowser(browser, newId);
 
 		// Load the url
-		browser.loadURL(anchor.toString());
-
+		browser.loadURL(url);
 	}
 
-	private void copyAction() {
-		final Clipboard clipboard = Clipboard.getSystemClipboard();
-    final ClipboardContent content = new ClipboardContent();
-    content.putString(selection);
-    clipboard.setContent(content);
+	void runCyCommandURL(String url) {
+		String command = url.substring("cycmd:".length());
+		// Chromium percent-encodes the URL; '+' is literal in commands
+		command = URLDecoder.decode(command.replace("+", "%2B"), StandardCharsets.UTF_8);
+		if (session != null)
+			session.bridge.executeCommand(command, null);
 	}
 
-	private void reloadAction() {
-    // System.out.println("Engine reload");
-		engine.reload();
+	/*
+	 * Context menus.  We want:
+	 *  1) Link context menu: open in native browser, copy link location,
+	 *     open in new window/tab, download
+	 *  2) Selected text context menu: copy
+	 *  3) Other: back, forward, reload, close
+	 * and, with debugging on, "Inspect" in all of them.  Editable fields keep
+	 * Chromium's own cut/copy/paste menu.
+	 */
+	private static final int CMD_OPEN_NATIVE = MenuId.MENU_ID_USER_FIRST;
+	private static final int CMD_COPY_LINK = MenuId.MENU_ID_USER_FIRST + 1;
+	private static final int CMD_OPEN_WINDOW = MenuId.MENU_ID_USER_FIRST + 2;
+	private static final int CMD_OPEN_TAB = MenuId.MENU_ID_USER_FIRST + 3;
+	private static final int CMD_DOWNLOAD = MenuId.MENU_ID_USER_FIRST + 4;
+	private static final int CMD_COPY = MenuId.MENU_ID_USER_FIRST + 5;
+	private static final int CMD_RELOAD = MenuId.MENU_ID_USER_FIRST + 6;
+	private static final int CMD_CLOSE = MenuId.MENU_ID_USER_FIRST + 7;
+	private static final int CMD_INSPECT = MenuId.MENU_ID_USER_FIRST + 8;
+	private static final int CMD_BACK = MenuId.MENU_ID_USER_FIRST + 9;
+	private static final int CMD_FORWARD = MenuId.MENU_ID_USER_FIRST + 10;
 
-    // If we actually loaded this from text, we need to now reload that text
-    if (url == null && loadedText != null) {
-      engine.loadContent(loadedText);
-			// Clear Cytoscape listeners?
-			if (jsBridge != null)
-				jsBridge.clearListeners();
-    }
+	void buildContextMenu(CefBrowser browser, CefContextMenuParams params, CefMenuModel model) {
+		if (params.isEditable()) {
+			if (showDebug) addInspect(model);
+			return;
+		}
+		model.clear();
+
+		String link = params.getLinkUrl();
+		String selection = params.getSelectionText();
+		boolean haveLink = link != null && !link.isEmpty();
+		boolean haveSelection = selection != null && !selection.isEmpty();
+
+		if (haveLink) {
+			model.addItem(CMD_OPEN_NATIVE, "Open link in native browser");
+			model.addItem(CMD_COPY_LINK, "Copy link location");
+			if (parent != null)
+				model.addItem(CMD_OPEN_WINDOW, "Open in new window");
+			model.addItem(CMD_OPEN_TAB, "Open in new tab");
+			model.addItem(CMD_DOWNLOAD, "Download to file");
+		}
+		if (haveSelection) {
+			if (haveLink) model.addSeparator();
+			model.addItem(CMD_COPY, haveLink ? "Copy text" : "Copy");
+		}
+		if (!haveLink && !haveSelection) {
+			model.addItem(CMD_BACK, "Back");
+			model.setEnabled(CMD_BACK, browser.canGoBack());
+			model.addItem(CMD_FORWARD, "Forward");
+			model.setEnabled(CMD_FORWARD, browser.canGoForward());
+			model.addItem(CMD_RELOAD, "Reload");
+			model.addSeparator();
+			model.addItem(CMD_CLOSE, "Close browser");
+		}
+		if (showDebug) addInspect(model);
 	}
 
+	private static void addInspect(CefMenuModel model) {
+		model.addSeparator();
+		model.addItem(CMD_INSPECT, "Inspect");
+	}
 
-	// We actually want three context menus:
-	// 1) Link context menu
-	//   a) Open link in new window/tab
-	//   b) Copy link location
-	//   c) Open link
-	// 2) Selected text context menu
-	//   a) Copy as text
-	//   b) Copy as html
-	// 3) Other
-	//   a) Reload
-	//   b) Close
-	//
-	private void createContextMenu(WebView webView) {
+	boolean onContextMenuCommand(CefBrowser browser, CefContextMenuParams params, int commandId) {
+		final String link = params.getLinkUrl();
+		final String selection = params.getSelectionText();
+		Runnable action;
+		if (commandId == CMD_OPEN_NATIVE) action = () -> openNativeBrowser(link);
+		else if (commandId == CMD_COPY_LINK) action = () -> copyToClipboard(link);
+		else if (commandId == CMD_OPEN_WINDOW) action = () -> openNewAction(link, false);
+		else if (commandId == CMD_OPEN_TAB) action = () -> openNewAction(link, true);
+		else if (commandId == CMD_DOWNLOAD) action = () -> browser.startDownload(link);
+		else if (commandId == CMD_COPY) action = () -> copyToClipboard(selection);
+		else if (commandId == CMD_RELOAD) action = () -> browser.reload();
+		else if (commandId == CMD_CLOSE) action = this::closeAction;
+		else if (commandId == CMD_INSPECT) action = () -> browser.openDevTools();
+		else if (commandId == CMD_BACK) action = () -> browser.goBack();
+		else if (commandId == CMD_FORWARD) action = () -> browser.goForward();
+		else return false;
+		// Don't do real work (dialogs, new browsers) inside Chromium's callback
+		SwingUtilities.invokeLater(action);
+		return true;
+	}
 
-		// General context menu
-		ContextMenu contextMenu = new ContextMenu();
-		{
-			MenuItem reload = new MenuItem("Reload");
-			reload.setOnAction(e -> reloadAction());
-			MenuItem close = new MenuItem("Close browser");
-			close.setOnAction(e -> closeAction());
-			contextMenu.getItems().addAll(reload, close);
+	/**
+	 * Everything Chromium-side for one browser.  Its handlers forward to the
+	 * panel that currently owns it.
+	 */
+	static class Session {
+		final CefClient client;
+		final CefBrowser browser;
+		final CefMessageRouter router;
+		final Bridge bridge;
+		final Component ui;
+
+		volatile SwingPanel owner;
+		volatile String address = null;
+		volatile String loadedText = null;  // set when showing text rather than a URL
+
+		Session(CyBrowserManager manager) {
+			client = manager.getCefManager().createClient();
+			router = CefMessageRouter.create();
+			client.addMessageRouter(router);
+
+			browser = client.createBrowser("about:blank", false, false);
+			bridge = new Bridge(browser, manager.getRegistrar(), null);
+			router.addHandler(bridge, true);
+			ui = browser.getUIComponent();
+
+			addHandlers();
 		}
 
-		// Link context menu
-		ContextMenu hrefContextMenu = new ContextMenu();
-		{
-			MenuItem openLink = new MenuItem("Open link in native browser");
-			openLink.setOnAction(e -> openLinkAction());
-			hrefContextMenu.getItems().add(openLink);
- 
-			MenuItem copyLink = new MenuItem("Copy link location");
-			copyLink.setOnAction(e -> copyLinkAction());
-			hrefContextMenu.getItems().add(copyLink);
-			if (parent != null) {
-				MenuItem openNew = new MenuItem("Open in new window");
-				openNew.setOnAction(e -> openNewAction(false));
-				MenuItem openNewTab = new MenuItem("Open in new tab");
-				openNewTab.setOnAction(e -> openNewAction(true));
-				hrefContextMenu.getItems().addAll(openNew, openNewTab);
-			} else {
-				MenuItem openNew = new MenuItem("Open in new tab");
-				openNew.setOnAction(e -> openNewAction(true));
-				hrefContextMenu.getItems().add(openNew);
+		void setOwner(SwingPanel panel) {
+			owner = panel;
+			bridge.setParent(panel.parent);
+		}
+
+		// Chromium creates the native browser only once its component is on screen,
+		// and drops loads made before that: hold the latest one until it exists
+		private boolean created = false;
+		private String pendingURL = null;
+
+		synchronized void load(String url) {
+			if (created)
+				browser.loadURL(url);
+			else
+				pendingURL = url;
+		}
+
+		private synchronized void browserCreated() {
+			created = true;
+			if (pendingURL != null) {
+				browser.loadURL(pendingURL);
+				pendingURL = null;
 			}
-			MenuItem download = new MenuItem("Download to file");
-			download.setOnAction(e -> downloadAction());
-			hrefContextMenu.getItems().add(download);
 		}
 
-		// Selection context menu
-		ContextMenu selectionContextMenu = new ContextMenu();
-		{
-			MenuItem copy = new MenuItem("Copy");
-			copy.setOnAction(e -> copyAction());
-			selectionContextMenu.getItems().addAll(copy);
+		void close() {
+			bridge.dispose();
+			browser.setCloseAllowed();
+			browser.close(true);
+			client.dispose();
 		}
 
-		// Selection context menu
-		ContextMenu selectedAnchorContextMenu = new ContextMenu();
-		{
-			MenuItem openLink = new MenuItem("Open link in native browser");
-			openLink.setOnAction(e -> openLinkAction());
-			selectedAnchorContextMenu.getItems().add(openLink);
-
-			MenuItem copyLink = new MenuItem("Copy link location");
-			copyLink.setOnAction(e -> copyLinkAction());
-			selectedAnchorContextMenu.getItems().add(copyLink);
-			if (parent != null) {
-				MenuItem openNew = new MenuItem("Open in new window");
-				openNew.setOnAction(e -> openNewAction(false));
-				MenuItem openNewTab = new MenuItem("Open in new tab");
-				openNewTab.setOnAction(e -> openNewAction(true));
-				selectedAnchorContextMenu.getItems().addAll(openNew, openNewTab);
-			} else {
-				MenuItem openNew = new MenuItem("Open in new tab");
-				openNew.setOnAction(e -> openNewAction(true));
-				selectedAnchorContextMenu.getItems().add(openNew);
-			}
-			MenuItem copy = new MenuItem("Copy text");
-			copy.setOnAction(e -> copyAction());
-			selectedAnchorContextMenu.getItems().add(copy);
+		// Run on the EDT, against the current owner
+		private void withOwner(java.util.function.Consumer<SwingPanel> action) {
+			SwingUtilities.invokeLater(() -> {
+				SwingPanel p = owner;
+				if (p != null && p.session == this)
+					action.accept(p);
+			});
 		}
 
+		private void addHandlers() {
+			client.addDisplayHandler(new CefDisplayHandlerAdapter() {
+				@Override
+				public void onTitleChange(CefBrowser b, String title) {
+					withOwner(p -> p.onTitleChange(title));
+				}
 
-		webView.setOnMousePressed(e -> {
-			double x = e.getX();
-			double y = e.getY();
+				@Override
+				public void onAddressChange(CefBrowser b, CefFrame frame, String url) {
+					if (frame != null && !frame.isMain()) return;
+					address = url;
+					withOwner(p -> p.onAddressChange(url));
+				}
 
-			if (e.getButton() == MouseButton.SECONDARY || 
-			    (e.isControlDown() && e.getButton() == MouseButton.PRIMARY)) {
+				@Override
+				public void onStatusMessage(CefBrowser b, String value) {
+					withOwner(p -> p.onStatusMessage(value));
+				}
 
-				// FIXME
-				Object anchorElement = engine.executeScript(
-									"function getAnchor() {\n"+
-									"  var elements = document.querySelectorAll(':hover');\n"+
-									"  lastElement = elements.item(elements.length-1);\n"+
-									"  if ((lastElement != null) &&"+
-									"      ((lastElement.tagName == 'FRAME') || (lastElement.tagName == 'IFRAME'))) {\n"+
-									"     elements = lastElement.contentDocument.querySelectorAll(':hover');\n"+
-									"     lastElement = elements.item(elements.length-1);\n"+
-									"  }\n"+
-									"  return lastElement;\n"+
-									"}; getAnchor();"
-									);
+				@Override
+				public boolean onConsoleMessage(CefBrowser b, CefSettings.LogSeverity level,
+				                                String message, String source, int line) {
+					String text = "cyBrowser: "+message;
+					if (level == CefSettings.LogSeverity.LOGSEVERITY_ERROR || level == CefSettings.LogSeverity.LOGSEVERITY_FATAL)
+						logger.error(text+" ("+source+":"+line+")");
+					else if (level == CefSettings.LogSeverity.LOGSEVERITY_WARNING)
+						logger.warn(text);
+					else
+						logger.info(text);
+					return true;
+				}
+			});
 
-				anchor = null;
-				if (anchorElement instanceof Element) {
-					Element el = findAnchor((Element)anchorElement);
-					if (el != null && el.getTagName().equalsIgnoreCase("A")) {
-						anchor = el;
+			client.addLoadHandler(new CefLoadHandlerAdapter() {
+				@Override
+				public void onLoadingStateChange(CefBrowser b, boolean isLoading, boolean canGoBack, boolean canGoForward) {
+					withOwner(p -> p.onLoadingStateChange(isLoading, canGoBack, canGoForward));
+				}
+
+				@Override
+				public void onLoadStart(CefBrowser b, CefFrame frame, TransitionType transitionType) {
+					// A new page: drop the Cytoscape listeners the old one registered
+					if (frame.isMain())
+						bridge.clearListeners();
+				}
+
+				@Override
+				public void onLoadEnd(CefBrowser b, CefFrame frame, int httpStatusCode) {
+					if (frame.isMain())
+						frame.executeJavaScript(Bridge.SHIM, "cybrowser://bridge", 0);
+				}
+
+				@Override
+				public void onLoadError(CefBrowser b, CefFrame frame, CefLoadHandler.ErrorCode errorCode,
+				                        String errorText, String failedUrl) {
+					// ERR_ABORTED: a download, or the user navigated away
+					if (!frame.isMain() || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED)
+						return;
+					withOwner(p -> p.onLoadError(errorText, failedUrl));
+				}
+			});
+
+			client.addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
+				@Override
+				public void onAfterCreated(CefBrowser b) {
+					if (b == browser)  // not a DevTools window
+						browserCreated();
+				}
+
+				// target="_blank" links and window.open(): open a tab of our own
+				@Override
+				public boolean onBeforePopup(CefBrowser b, CefFrame frame, String targetUrl, String targetFrameName) {
+					if (targetUrl != null && targetUrl.startsWith("cycmd:"))
+						withOwner(p -> p.runCyCommandURL(targetUrl));
+					else if (targetUrl != null && !targetUrl.isEmpty())
+						withOwner(p -> p.openNewAction(targetUrl, true));
+					return true;
+				}
+			});
+
+			client.addRequestHandler(new CefRequestHandlerAdapter() {
+				@Override
+				public boolean onBeforeBrowse(CefBrowser b, CefFrame frame, CefRequest request,
+				                              boolean userGesture, boolean isRedirect) {
+					String url = request.getURL();
+					if (url != null && url.startsWith("cycmd:")) {
+						withOwner(p -> p.runCyCommandURL(url));
+						return true; // cancel the navigation
 					}
+					return false;
 				}
 
-				// Determine if we have a selection
-				selection = (String) engine.executeScript("window.getSelection().toString()");
-				// System.out.println("selection = "+selection);
-
-				// Figure out which context menu to display
-				if (anchor != null && anchor.toString().length() > 0 && selection != null && selection.length() > 0) {
-					selectedAnchorContextMenu.show(webView, e.getScreenX(), e.getScreenY());
-				} else if (anchor != null && anchor.toString().length() > 0) {
-					hrefContextMenu.show(webView, e.getScreenX(), e.getScreenY());
-					suppressLink = true;
-				} else if (selection != null && selection.length() > 0) {
-					selectionContextMenu.show(webView, e.getScreenX(), e.getScreenY());
-				} else {
-					contextMenu.show(webView, e.getScreenX(), e.getScreenY());
+				@Override
+				public CefResourceRequestHandler getResourceRequestHandler(CefBrowser b, CefFrame frame,
+				        CefRequest request, boolean isNavigation, boolean isDownload, String requestInitiator,
+				        BoolRef disableDefaultHandling) {
+					if (!request.getURL().startsWith(TEXT_URL_PREFIX))
+						return null;
+					return new CefResourceRequestHandlerAdapter() {
+						@Override
+						public CefResourceHandler getResourceHandler(CefBrowser b, CefFrame f, CefRequest r) {
+							String text = loadedText;
+							boolean isPage = text != null && r.getURL().matches("\\Q"+TEXT_URL_PREFIX+"\\Epage-\\d+\\.html.*");
+							return new StringResourceHandler(isPage ? 200 : 404, isPage ? text : "");
+						}
+					};
 				}
-			} else {
-				suppressLink = false;
-				hrefContextMenu.hide();
-				selectionContextMenu.hide();
-				selectedAnchorContextMenu.hide();
-				contextMenu.hide();
-			}
-		});
+			});
+
+			client.addContextMenuHandler(new CefContextMenuHandlerAdapter() {
+				@Override
+				public void onBeforeContextMenu(CefBrowser b, CefFrame frame, CefContextMenuParams params,
+				                                CefMenuModel model) {
+					SwingPanel p = owner;
+					if (p != null) p.buildContextMenu(b, params, model);
+				}
+
+				@Override
+				public boolean onContextMenuCommand(CefBrowser b, CefFrame frame, CefContextMenuParams params,
+				                                    int commandId, int eventFlags) {
+					SwingPanel p = owner;
+					return p != null && p.onContextMenuCommand(b, params, commandId);
+				}
+			});
+
+			client.addJSDialogHandler(new CefJSDialogHandlerAdapter() {
+				@Override
+				public boolean onJSDialog(CefBrowser b, String originUrl, JSDialogType dialogType,
+				                          String messageText, String defaultPromptText,
+				                          CefJSDialogCallback callback, BoolRef suppressMessage) {
+					SwingPanel p = owner;
+					if (p == null) return false;
+					// Show it after returning: the callback may be run later
+					SwingUtilities.invokeLater(() -> p.onJSDialog(dialogType, messageText, defaultPromptText, callback));
+					return true;
+				}
+			});
+
+			client.addDownloadHandler(new CefDownloadHandlerAdapter() {
+				@Override
+				public boolean onBeforeDownload(CefBrowser b, CefDownloadItem item, String suggestedName,
+				                                CefBeforeDownloadCallback callback) {
+					SwingPanel p = owner;
+					if (p == null) return false;
+					SwingUtilities.invokeLater(() -> p.onBeforeDownload(suggestedName, callback));
+					return true;
+				}
+
+				@Override
+				public void onDownloadUpdated(CefBrowser b, CefDownloadItem item, CefDownloadItemCallback callback) {
+					if (item.isComplete())
+						logger.info("CyBrowser: downloaded "+item.getURL()+" to "+item.getFullPath());
+					else if (item.isCanceled())
+						logger.info("CyBrowser: download of "+item.getURL()+" canceled");
+				}
+			});
+		}
 	}
 
-	private Element findAnchor(Element e) {
-		// If we have a frame, we need to find the element within the frame
-		while (e != null && !e.getTagName().equalsIgnoreCase("A")) {
-			Node n = ((Node)e).getParentNode();
+	/** Serves a fixed string as an HTML response */
+	static class StringResourceHandler extends CefResourceHandlerAdapter {
+		private final int status;
+		private final byte[] data;
+		private int offset = 0;
 
-			while (n != null && !(Element.class.isInstance(n))) {
-				n = n.getParentNode();
-			}
-			e = (Element)n;
+		StringResourceHandler(int status, String body) {
+			this.status = status;
+			this.data = body.getBytes(StandardCharsets.UTF_8);
 		}
-		return e;
+
+		@Override
+		public boolean open(CefRequest request, BoolRef handleRequest, CefCallback callback) {
+			handleRequest.set(true);
+			return true;
+		}
+
+		@Override
+		public void getResponseHeaders(CefResponse response, IntRef responseLength, StringRef redirectUrl) {
+			response.setStatus(status);
+			response.setStatusText(status == 200 ? "OK" : "Not Found");
+			response.setMimeType("text/html");
+			response.setHeaderByName("Content-Type", "text/html; charset=utf-8", true);
+			responseLength.set(data.length);
+		}
+
+		@Override
+		public boolean read(byte[] dataOut, int bytesToRead, IntRef bytesRead, CefResourceReadCallback callback) {
+			if (offset >= data.length) {
+				bytesRead.set(0);
+				return false;
+			}
+			int n = Math.min(bytesToRead, data.length - offset);
+			System.arraycopy(data, offset, dataOut, 0, n);
+			offset += n;
+			bytesRead.set(n);
+			return true;
+		}
 	}
 }

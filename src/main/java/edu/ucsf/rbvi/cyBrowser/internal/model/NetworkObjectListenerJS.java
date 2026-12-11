@@ -4,10 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
-import javafx.application.Platform;
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.command.StringToModel;
@@ -36,8 +33,8 @@ public class NetworkObjectListenerJS extends JSListener
 	CyNetwork network;
 	Class<? extends CyIdentifiable> type;
 
-	NetworkObjectListenerJS(WebEngine engine, CyNetwork network, String callback, Class<? extends CyIdentifiable> type) {
-		super(engine, callback);
+	NetworkObjectListenerJS(Bridge bridge, CyNetwork network, String callback, Class<? extends CyIdentifiable> type) {
+		super(bridge, callback);
 		if (network != null)
 			table = network.getTable(type, CyNetwork.LOCAL_ATTRS);
 		this.network = network;

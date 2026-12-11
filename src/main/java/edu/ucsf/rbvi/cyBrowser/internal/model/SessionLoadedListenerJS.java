@@ -1,8 +1,6 @@
 package edu.ucsf.rbvi.cyBrowser.internal.model;
 
-import javafx.scene.web.WebEngine;
 
-import netscape.javascript.JSObject;
 
 import org.cytoscape.application.CyUserLog;
 import org.cytoscape.session.events.SessionLoadedEvent;
@@ -13,8 +11,8 @@ import org.apache.log4j.Logger;
 
 public class SessionLoadedListenerJS extends JSListener implements SessionLoadedListener {
 
-	SessionLoadedListenerJS(WebEngine engine, String callback) {
-		super(engine, callback);
+	SessionLoadedListenerJS(Bridge bridge, String callback) {
+		super(bridge, callback);
 	}
 
 	@Override
