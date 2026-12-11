@@ -5,8 +5,8 @@
 	<properties>
 		<bundle.symbolicName>cyBrowser</bundle.symbolicName>
 		<bundle.namespace>edu.ucsf.rbvi.cyBrowser.internal</bundle.namespace>
-		<cytoscape.api.version>3.9.0</cytoscape.api.version>
-		<maven-compiler-plugin.version>3.8.0</maven-compiler-plugin.version>
+		<cytoscape.api.version>3.11.0-SNAPSHOT</cytoscape.api.version>
+		<maven-compiler-plugin.version>3.14.0</maven-compiler-plugin.version>
 		<maven-surefire-plugin.version>3.0.0-M3</maven-surefire-plugin.version>
 		<maven-bundle-plugin.version>5.1.2</maven-bundle-plugin.version>
 		<osgi.api.version>6.0.0</osgi.api.version>
@@ -37,6 +37,8 @@
 						<Embed-Dependency>*;scope=!provided|!test</Embed-Dependency>
 						<Embed-Transitive>true</Embed-Transitive>
 						<Import-Package>*;resolution:=optional</Import-Package>
+						<!-- Bnd does not know Java 25 yet and would emit osgi.ee=UNKNOWN -->
+						<_noee>true</_noee>
 					</instructions>
 				</configuration>
 			</plugin>
@@ -45,8 +47,7 @@
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>${maven-compiler-plugin.version}</version>
 				<configuration>
-					<source>17</source>
-					<target>17</target>
+					<release>25</release>
 				</configuration>
 			</plugin>
 			<plugin>
