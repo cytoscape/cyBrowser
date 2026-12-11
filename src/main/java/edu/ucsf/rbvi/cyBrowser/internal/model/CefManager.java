@@ -1,6 +1,9 @@
 package edu.ucsf.rbvi.cyBrowser.internal.model;
 
 import java.io.File;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -11,7 +14,6 @@ import org.cef.CefApp;
 import org.cef.CefClient;
 import org.cef.CefSettings;
 import org.cytoscape.application.CyUserLog;
-import org.cytoscape.work.TaskMonitor;
 
 import me.friwi.jcefmaven.CefAppBuilder;
 import me.friwi.jcefmaven.CefBuildInfo;
@@ -29,7 +31,8 @@ import me.friwi.jcefmaven.MavenCefAppHandlerAdapter;
  * The platform natives (~150 MB) aren't in the app jar: the first time a
  * browser is opened, jcefmaven downloads the ones for this platform (from
  * GitHub or Maven Central) and extracts them into app-data/cyBrowser, once per
- * JCEF version.  The download is reported through the opening task's monitor.
+ * JCEF version.  That, and starting Chromium, happen on a background thread
+ * ({@link #start()}): browsers show their progress until it's ready.
  */
 public class CefManager {
 	private static final Logger logger = Logger.getLogger(CyUserLog.NAME);
@@ -49,8 +52,19 @@ public class CefManager {
 	private CefAppBuilder builder = null;
 	private volatile CefApp app = null;
 	private Throwable failure = null;  // Chromium failed to start: final for this JVM
-	private volatile TaskMonitor monitor = null;  // reports download progress
 	private volatile boolean shutdown = false;
+
+	// The background setup, while it's running (or has succeeded)
+	private final Object startLock = new Object();
+	private CompletableFuture<CefApp> starting = null;
+
+	/** Told what the background setup is doing; percent is -1 when unknown */
+	public interface ProgressListener {
+		void progress(String status, float percent);
+	}
+	private final List<ProgressListener> listeners = new CopyOnWriteArrayList<>();
+	private volatile String lastStatus = "Starting the browser engine";
+	private volatile float lastPercent = -1;
 
 	/**
 	 * @param versionedDir the app's data folder from CyApplicationConfiguration
@@ -62,14 +76,65 @@ public class CefManager {
 		this.version = version;
 	}
 
+	/** True once Chromium is up and browsers can be created */
+	public boolean isReady() {
+		return app != null;
+	}
+
 	/**
-	 * Return the Chromium app, downloading and starting it if needed.  The first
-	 * call can take minutes (download), so call it from a task, off the EDT: the
-	 * Chromium message loop itself runs on the EDT.
-	 *
-	 * @param taskMonitor where to report download progress, or null
+	 * Download (first use only) and start Chromium on a background thread.
+	 * Returns at once; the future completes, off the EDT, when Chromium is ready.
+	 * Calls while setup is running share it; after a failed download a new call
+	 * tries again.
 	 */
-	public CefApp getApp(TaskMonitor taskMonitor) {
+	public CompletableFuture<CefApp> start() {
+		synchronized (startLock) {
+			if (app != null)
+				return CompletableFuture.completedFuture(app);
+			if (starting != null)
+				return starting;
+			CompletableFuture<CefApp> future = new CompletableFuture<>();
+			starting = future;
+			Thread t = new Thread(() -> {
+				try {
+					future.complete(getApp());
+				} catch (Throwable e) {
+					synchronized (startLock) {
+						starting = null;  // allow a retry
+					}
+					future.completeExceptionally(e);
+				}
+			}, "CyBrowser-chromium-setup");
+			t.setDaemon(true);
+			t.start();
+			return future;
+		}
+	}
+
+	public void addProgressListener(ProgressListener l) {
+		listeners.add(l);
+		l.progress(lastStatus, lastPercent);
+	}
+
+	public void removeProgressListener(ProgressListener l) {
+		listeners.remove(l);
+	}
+
+	private void progress(String status, float percent) {
+		lastStatus = status;
+		lastPercent = percent;
+		for (ProgressListener l: listeners)
+			l.progress(status, percent);
+	}
+
+	/**
+	 * Return the Chromium app, downloading and starting it if needed.  That can
+	 * take minutes, so outside the background setup only call it once
+	 * {@link #isReady()}.
+	 */
+	public CefApp getApp() {
+		if (app != null)
+			return app;
 		synchronized (lock) {
 			if (shutdown)
 				throw new IllegalStateException("CyBrowser has been stopped; restart Cytoscape to use it again");
@@ -81,19 +146,22 @@ public class CefManager {
 			// Download/extract first, on its own: a failure here (no network, say)
 			// can be retried, and jcefmaven's build() would hang if its own install
 			// step had failed before
-			monitor = taskMonitor;
 			try {
 				getBuilder().install();
 			} catch (Throwable e) {
 				logger.error("CyBrowser: unable to download Chromium: "+e.getMessage(), e);
-				throw new IllegalStateException("Unable to download the Chromium browser engine: "+e.getMessage()+
-				                                ".  Check your internet connection and try again.", e);
-			} finally {
-				monitor = null;
+				throw new IllegalStateException("Unable to download the Chromium browser engine ("+e.getMessage()+
+				                                ").  Check your internet connection and try again.", e);
 			}
 
 			try {
-				app = getBuilder().build();
+				progress("Starting the browser engine", -1);
+				CefApp a = getBuilder().build();
+				if (shutdown) {  // the app stopped while we were starting
+					a.dispose();
+					throw new IllegalStateException("CyBrowser has been stopped");
+				}
+				app = a;
 				return app;
 			} catch (Throwable e) {
 				failure = e;
@@ -104,10 +172,6 @@ public class CefManager {
 				throw new IllegalStateException("Chromium failed to start: "+msg, e);
 			}
 		}
-	}
-
-	public CefApp getApp() {
-		return getApp(null);
 	}
 
 	public CefClient createClient() {
@@ -124,13 +188,15 @@ public class CefManager {
 	 * hook, which would otherwise run after the bundle is gone and fail; once
 	 * we've disposed it, that hook finds nothing to do.  Chromium can't be started
 	 * again in this JVM, so a reinstalled CyBrowser needs a Cytoscape restart.
+	 *
+	 * Doesn't take the lock: the background setup may hold it for minutes.
 	 */
 	public void shutdown() {
-		synchronized (lock) {
-			shutdown = true;
-			if (app != null)
-				app.dispose();
-		}
+		shutdown = true;
+		listeners.clear();
+		CefApp a = app;
+		if (a != null)
+			a.dispose();
 	}
 
 	/** Wait (not on the EDT, which runs the shutdown) for Chromium to finish shutting down */
@@ -160,20 +226,13 @@ public class CefManager {
 		CefAppBuilder b = new CefAppBuilder();
 		b.setInstallDir(installDir);
 		b.setProgressHandler((state, percent) -> {
-			TaskMonitor tm = monitor;
 			switch (state) {
 				case DOWNLOADING:
-					if (tm != null) {
-						tm.setStatusMessage("Downloading the Chromium browser engine (first use only, about 150 MB)");
-						if (percent >= 0) tm.setProgress(percent / 100.0);
-					}
+					progress("Downloading the Chromium browser engine (first use only, about 150 MB)", percent);
 					break;
 				case EXTRACTING:
 					logger.info("CyBrowser: extracting Chromium into "+installDir);
-					if (tm != null) {
-						tm.setStatusMessage("Installing the Chromium browser engine");
-						tm.setProgress(-1);
-					}
+					progress("Installing the Chromium browser engine", -1);
 					break;
 				case INITIALIZED:
 					logger.info("CyBrowser: Chromium "+releaseTag+" started");

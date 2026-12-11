@@ -70,9 +70,9 @@ public class ShowBrowserTask extends AbstractEmptyObservableTask {
 
 	@Override
 	public void run(TaskMonitor monitor) {
-		// Start Chromium here, off the UI thread: the first time it's downloaded
-		monitor.setStatusMessage("Starting the browser engine");
-		manager.getCefManager().getApp(monitor);
+		// Doesn't wait: the browser shows its own progress while Chromium is
+		// downloaded (first use) and started in the background
+		manager.getCefManager().start();
 
 		SwingUtilities.invokeLater(new Runnable() {
 			@Override

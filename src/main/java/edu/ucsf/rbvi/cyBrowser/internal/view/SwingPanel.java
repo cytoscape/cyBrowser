@@ -65,6 +65,7 @@ import org.cytoscape.util.swing.IconManager;
 import org.cytoscape.util.swing.OpenBrowser;
 
 import edu.ucsf.rbvi.cyBrowser.internal.model.Bridge;
+import edu.ucsf.rbvi.cyBrowser.internal.model.CefManager;
 import edu.ucsf.rbvi.cyBrowser.internal.model.CyBrowser;
 import edu.ucsf.rbvi.cyBrowser.internal.model.CyBrowserManager;
 
@@ -98,6 +99,16 @@ public class SwingPanel extends JPanel {
 
 	private Session session;
 
+	// Until Chromium is ready (it may be downloading) we show a placeholder and
+	// keep the latest requested load
+	private JPanel placeholder = null;
+	private JLabel placeholderLabel = null;
+	private JProgressBar placeholderProgress = null;
+	private CefManager.ProgressListener progressListener = null;
+	private String pendingURL = null;
+	private String pendingText = null;
+	private boolean disposed = false;
+
 	// Our ID
 	private final String id;
 
@@ -115,22 +126,148 @@ public class SwingPanel extends JPanel {
 		if (parent == null)
 			setPreferredSize(new Dimension(200, 600));
 
+		initComponents();
+
 		if (reuse != null && reuse.session != null) {
 			// Take over the browser from the other panel
-			session = reuse.session;
+			Session s = reuse.session;
 			reuse.session = null;
-			reuse.remove(session.ui);
+			reuse.remove(s.ui);
 			title = reuse.title;
+			attachSession(s);
 		} else {
-			session = new Session(manager);
+			if (reuse != null) {
+				// The other panel was still waiting for Chromium: take over its load
+				pendingURL = reuse.pendingURL;
+				pendingText = reuse.pendingText;
+				reuse.dispose();
+			}
+			if (manager.getCefManager().isReady())
+				attachSession(new Session(manager));
+			else
+				waitForEngine();
 		}
-		session.setOwner(this);
+	}
 
-		initComponents();
+	/** Put the (new or taken over) browser in place.  On the EDT. */
+	private void attachSession(Session s) {
+		session = s;
+		s.setOwner(this);
+		if (placeholder != null) {
+			remove(placeholder);
+			placeholder = null;
+		}
+		add(s.ui, BorderLayout.CENTER);
+		revalidate();
+		repaint();
+
+		if (showURL) {
+			if (s.address != null && !s.address.startsWith(TEXT_URL_PREFIX))
+				txtURL.setText(s.address);
+			updateHistoryButtons(s.browser.canGoBack(), s.browser.canGoForward());
+		}
+
+		// Do what was asked for while we waited
+		String text = pendingText, url = pendingURL;
+		pendingText = null;
+		pendingURL = null;
+		if (text != null)
+			loadText(text);
+		else if (url != null)
+			loadURL(url);
+	}
+
+	/** Show progress while Chromium is set up in the background, then attach it */
+	private void waitForEngine() {
+		CefManager cef = manager.getCefManager();
+		showPlaceholder();
+		progressListener = (status, percent) -> SwingUtilities.invokeLater(() -> {
+			if (placeholderLabel == null) return;
+			placeholderLabel.setText(status);
+			placeholderProgress.setIndeterminate(percent < 0);
+			if (percent >= 0) {
+				placeholderProgress.setValue(Math.round(percent));
+				placeholderProgress.setStringPainted(true);
+			} else {
+				placeholderProgress.setStringPainted(false);
+			}
+		});
+		cef.addProgressListener(progressListener);
+
+		cef.start().whenComplete((app, error) -> SwingUtilities.invokeLater(() -> engineReady(error)));
+	}
+
+	// The background setup finished (error is null on success).  On the EDT.
+	private void engineReady(Throwable error) {
+		if (progressListener != null) {
+			manager.getCefManager().removeProgressListener(progressListener);
+			progressListener = null;
+		}
+		if (disposed) return;
+		if (error == null) {
+			try {
+				attachSession(new Session(manager));
+				return;
+			} catch (Exception e) {
+				error = e;
+			}
+		}
+		if (error instanceof java.util.concurrent.CompletionException && error.getCause() != null)
+			error = error.getCause();
+		showFailure(error.getMessage());
+	}
+
+	private void showPlaceholder() {
+		if (placeholder != null)
+			remove(placeholder);
+		placeholder = new JPanel(new java.awt.GridBagLayout());
+		JPanel box = new JPanel();
+		box.setLayout(new javax.swing.BoxLayout(box, javax.swing.BoxLayout.Y_AXIS));
+		placeholderLabel = new JLabel("Starting the browser engine");
+		placeholderLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+		placeholderProgress = new JProgressBar(0, 100);
+		placeholderProgress.setIndeterminate(true);
+		placeholderProgress.setPreferredSize(new Dimension(300, 18));
+		placeholderProgress.setMaximumSize(new Dimension(300, 18));
+		placeholderProgress.setAlignmentX(Component.CENTER_ALIGNMENT);
+		box.add(placeholderLabel);
+		box.add(javax.swing.Box.createVerticalStrut(8));
+		box.add(placeholderProgress);
+		placeholder.add(box);
+		add(placeholder, BorderLayout.CENTER);
+		revalidate();
+		repaint();
+	}
+
+	private void showFailure(String message) {
+		if (placeholder != null)
+			remove(placeholder);
+		placeholderLabel = null;
+		placeholderProgress = null;
+		placeholder = new JPanel(new java.awt.GridBagLayout());
+		JPanel box = new JPanel();
+		box.setLayout(new javax.swing.BoxLayout(box, javax.swing.BoxLayout.Y_AXIS));
+		JLabel label = new JLabel("<html><div style='width:320px;text-align:center'>"+
+		                          escapeHtml(String.valueOf(message))+"</div></html>");
+		label.setAlignmentX(Component.CENTER_ALIGNMENT);
+		JButton retry = new JButton("Retry");
+		retry.setAlignmentX(Component.CENTER_ALIGNMENT);
+		retry.addActionListener(e -> waitForEngine());
+		box.add(label);
+		box.add(javax.swing.Box.createVerticalStrut(8));
+		box.add(retry);
+		placeholder.add(box);
+		add(placeholder, BorderLayout.CENTER);
+		revalidate();
+		repaint();
+	}
+
+	private static String escapeHtml(String s) {
+		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
 	}
 
 	public String getURL() {
-		if (session == null) return null;
+		if (session == null) return pendingURL == null ? "" : pendingURL;
 		String address = session.address;
 		if (address == null || address.startsWith(TEXT_URL_PREFIX))
 			return "";
@@ -139,8 +276,9 @@ public class SwingPanel extends JPanel {
 
 	/** True if this panel has loaded something */
 	public boolean hasContent() {
-		return session != null &&
-		       (session.loadedText != null || (session.address != null && !session.address.equals("about:blank")));
+		if (session == null)
+			return pendingURL != null || pendingText != null;
+		return session.loadedText != null || (session.address != null && !session.address.equals("about:blank"));
 	}
 
 	public String getId() {
@@ -156,18 +294,29 @@ public class SwingPanel extends JPanel {
 	 * Blocks (off the EDT) until the script, or the promise it returns, finishes.
 	 */
 	public String execute(final String script) {
-		if (session == null) return null;
+		if (session == null) {
+			logger.warn("CyBrowser: the browser engine isn't ready yet; script not run");
+			return null;
+		}
 		return session.bridge.evaluate(script);
 	}
 
 	public void loadText(final String text) {
-		if (session == null) return;
+		if (session == null) {
+			pendingText = text;
+			pendingURL = null;
+			return;
+		}
 		session.loadedText = text;
 		session.load(TEXT_URL_PREFIX+"page-"+textCount.incrementAndGet()+".html");
 	}
 
 	public void loadURL(final String urlToLoad) {
-		if (session == null) return;
+		if (session == null) {
+			pendingURL = urlToLoad;
+			pendingText = null;
+			return;
+		}
 		session.loadedText = null;
 		if (urlToLoad == null) {
 			session.bridge.clearListeners();
@@ -187,6 +336,13 @@ public class SwingPanel extends JPanel {
 
 	/** Close the browser.  Call when the panel is going away for good. */
 	public void dispose() {
+		disposed = true;
+		pendingURL = null;
+		pendingText = null;
+		if (progressListener != null) {
+			manager.getCefManager().removeProgressListener(progressListener);
+			progressListener = null;
+		}
 		if (session == null) return;
 		Session s = session;
 		session = null;
@@ -235,13 +391,7 @@ public class SwingPanel extends JPanel {
 
 			add(topBar, BorderLayout.NORTH);
 			add(statusBar, BorderLayout.SOUTH);
-
-			// Bring the controls up to date if we took over a browser
-			if (session.address != null && !session.address.startsWith(TEXT_URL_PREFIX))
-				txtURL.setText(session.address);
-			updateHistoryButtons(session.browser.canGoBack(), session.browser.canGoForward());
 		}
-		add(session.ui, BorderLayout.CENTER);
 	}
 
 	private JButton createBugButton() {
