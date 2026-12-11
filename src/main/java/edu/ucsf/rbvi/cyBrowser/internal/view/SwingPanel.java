@@ -43,6 +43,8 @@ import org.cef.handler.CefContextMenuHandlerAdapter;
 import org.cef.handler.CefDisplayHandlerAdapter;
 import org.cef.handler.CefDownloadHandlerAdapter;
 import org.cef.handler.CefJSDialogHandler.JSDialogType;
+import org.cef.handler.CefFocusHandler.FocusSource;
+import org.cef.handler.CefFocusHandlerAdapter;
 import org.cef.handler.CefJSDialogHandlerAdapter;
 import org.cef.handler.CefLifeSpanHandlerAdapter;
 import org.cef.handler.CefLoadHandler;
@@ -710,82 +712,126 @@ public class SwingPanel extends JPanel {
 			});
 		}
 
+		/*
+		 * Chromium calls these on its UI thread (the AppKit thread on macOS).  An
+		 * exception thrown back into it is printed without a stack trace (if at all)
+		 * and does no good, so each handler logs and swallows its own.
+		 */
+		static void guard(String where, Runnable r) {
+			try {
+				r.run();
+			} catch (Throwable e) {
+				logger.error("CyBrowser: error in "+where+": "+e, e);
+			}
+		}
+
+		static <T> T guard(String where, T fallback, java.util.function.Supplier<T> s) {
+			try {
+				return s.get();
+			} catch (Throwable e) {
+				logger.error("CyBrowser: error in "+where+": "+e, e);
+				return fallback;
+			}
+		}
+
+		// True if JCEF's CefClient.onGotFocus is running on this thread
+		private static boolean insideGotFocus() {
+			return STACK_WALKER.walk(frames -> frames.anyMatch(f ->
+				f.getMethodName().equals("onGotFocus") && f.getClassName().equals("org.cef.CefClient")));
+		}
+		private static final StackWalker STACK_WALKER = StackWalker.getInstance();
+
 		private void addHandlers() {
 			client.addDisplayHandler(new CefDisplayHandlerAdapter() {
 				@Override
 				public void onTitleChange(CefBrowser b, String title) {
-					withOwner(p -> p.onTitleChange(title));
+					guard("onTitleChange", () -> withOwner(p -> p.onTitleChange(title)));
 				}
 
 				@Override
 				public void onAddressChange(CefBrowser b, CefFrame frame, String url) {
-					if (frame != null && !frame.isMain()) return;
-					address = url;
-					withOwner(p -> p.onAddressChange(url));
+					guard("onAddressChange", () -> {
+						if (frame != null && !frame.isMain()) return;
+						address = url;
+						withOwner(p -> p.onAddressChange(url));
+					});
 				}
 
 				@Override
 				public void onStatusMessage(CefBrowser b, String value) {
-					withOwner(p -> p.onStatusMessage(value));
+					guard("onStatusMessage", () -> withOwner(p -> p.onStatusMessage(value)));
 				}
 
 				@Override
 				public boolean onConsoleMessage(CefBrowser b, CefSettings.LogSeverity level,
 				                                String message, String source, int line) {
-					String text = "cyBrowser: "+message;
-					if (level == CefSettings.LogSeverity.LOGSEVERITY_ERROR || level == CefSettings.LogSeverity.LOGSEVERITY_FATAL)
-						logger.error(text+" ("+source+":"+line+")");
-					else if (level == CefSettings.LogSeverity.LOGSEVERITY_WARNING)
-						logger.warn(text);
-					else
-						logger.info(text);
-					return true;
+					return guard("onConsoleMessage", true, () -> {
+						String text = "cyBrowser: "+message;
+						if (level == CefSettings.LogSeverity.LOGSEVERITY_ERROR || level == CefSettings.LogSeverity.LOGSEVERITY_FATAL)
+							logger.error(text+" ("+source+":"+line+")");
+						else if (level == CefSettings.LogSeverity.LOGSEVERITY_WARNING)
+							logger.warn(text);
+						else
+							logger.info(text);
+						return true;
+					});
 				}
 			});
 
 			client.addLoadHandler(new CefLoadHandlerAdapter() {
 				@Override
 				public void onLoadingStateChange(CefBrowser b, boolean isLoading, boolean canGoBack, boolean canGoForward) {
-					withOwner(p -> p.onLoadingStateChange(isLoading, canGoBack, canGoForward));
+					guard("onLoadingStateChange",
+					      () -> withOwner(p -> p.onLoadingStateChange(isLoading, canGoBack, canGoForward)));
 				}
 
 				@Override
 				public void onLoadStart(CefBrowser b, CefFrame frame, TransitionType transitionType) {
 					// A new page: drop the Cytoscape listeners the old one registered
-					if (frame.isMain())
-						bridge.clearListeners();
+					guard("onLoadStart", () -> {
+						if (frame != null && frame.isMain())
+							bridge.clearListeners();
+					});
 				}
 
 				@Override
 				public void onLoadEnd(CefBrowser b, CefFrame frame, int httpStatusCode) {
-					if (frame.isMain())
-						frame.executeJavaScript(Bridge.SHIM, "cybrowser://bridge", 0);
+					guard("onLoadEnd", () -> {
+						if (frame != null && frame.isMain())
+							frame.executeJavaScript(Bridge.SHIM, "cybrowser://bridge", 0);
+					});
 				}
 
 				@Override
 				public void onLoadError(CefBrowser b, CefFrame frame, CefLoadHandler.ErrorCode errorCode,
 				                        String errorText, String failedUrl) {
-					// ERR_ABORTED: a download, or the user navigated away
-					if (!frame.isMain() || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED)
-						return;
-					withOwner(p -> p.onLoadError(errorText, failedUrl));
+					guard("onLoadError", () -> {
+						// ERR_ABORTED: a download, or the user navigated away
+						if (frame == null || !frame.isMain() || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED)
+							return;
+						withOwner(p -> p.onLoadError(errorText, failedUrl));
+					});
 				}
 			});
 
 			client.addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
 				@Override
 				public void onAfterCreated(CefBrowser b) {
-					if (b == browser)  // not a DevTools window
-						browserCreated();
+					guard("onAfterCreated", () -> {
+						if (b == browser)  // not a DevTools window
+							browserCreated();
+					});
 				}
 
 				// target="_blank" links and window.open(): open a tab of our own
 				@Override
 				public boolean onBeforePopup(CefBrowser b, CefFrame frame, String targetUrl, String targetFrameName) {
-					if (targetUrl != null && targetUrl.startsWith("cycmd:"))
-						withOwner(p -> p.runCyCommandURL(targetUrl));
-					else if (targetUrl != null && !targetUrl.isEmpty())
-						withOwner(p -> p.openNewAction(targetUrl, true));
+					guard("onBeforePopup", () -> {
+						if (targetUrl != null && targetUrl.startsWith("cycmd:"))
+							withOwner(p -> p.runCyCommandURL(targetUrl));
+						else if (targetUrl != null && !targetUrl.isEmpty())
+							withOwner(p -> p.openNewAction(targetUrl, true));
+					});
 					return true;
 				}
 			});
@@ -794,28 +840,36 @@ public class SwingPanel extends JPanel {
 				@Override
 				public boolean onBeforeBrowse(CefBrowser b, CefFrame frame, CefRequest request,
 				                              boolean userGesture, boolean isRedirect) {
-					String url = request.getURL();
-					if (url != null && url.startsWith("cycmd:")) {
-						withOwner(p -> p.runCyCommandURL(url));
-						return true; // cancel the navigation
-					}
-					return false;
+					return guard("onBeforeBrowse", false, () -> {
+						String url = request.getURL();
+						if (url != null && url.startsWith("cycmd:")) {
+							withOwner(p -> p.runCyCommandURL(url));
+							return true; // cancel the navigation
+						}
+						return false;
+					});
 				}
 
 				@Override
 				public CefResourceRequestHandler getResourceRequestHandler(CefBrowser b, CefFrame frame,
 				        CefRequest request, boolean isNavigation, boolean isDownload, String requestInitiator,
 				        BoolRef disableDefaultHandling) {
-					if (!request.getURL().startsWith(TEXT_URL_PREFIX))
-						return null;
-					return new CefResourceRequestHandlerAdapter() {
-						@Override
-						public CefResourceHandler getResourceHandler(CefBrowser b, CefFrame f, CefRequest r) {
-							String text = loadedText;
-							boolean isPage = text != null && r.getURL().matches("\\Q"+TEXT_URL_PREFIX+"\\Epage-\\d+\\.html.*");
-							return new StringResourceHandler(isPage ? 200 : 404, isPage ? text : "");
-						}
-					};
+					return guard("getResourceRequestHandler", null, () -> {
+						String url = request.getURL();
+						if (url == null || !url.startsWith(TEXT_URL_PREFIX))
+							return null;
+						return new CefResourceRequestHandlerAdapter() {
+							@Override
+							public CefResourceHandler getResourceHandler(CefBrowser b, CefFrame f, CefRequest r) {
+								return guard("getResourceHandler", null, () -> {
+									String text = loadedText;
+									boolean isPage = text != null &&
+									                 r.getURL().matches("\\Q"+TEXT_URL_PREFIX+"\\Epage-\\d+\\.html.*");
+									return new StringResourceHandler(isPage ? 200 : 404, isPage ? text : "");
+								});
+							}
+						};
+					});
 				}
 			});
 
@@ -823,15 +877,30 @@ public class SwingPanel extends JPanel {
 				@Override
 				public void onBeforeContextMenu(CefBrowser b, CefFrame frame, CefContextMenuParams params,
 				                                CefMenuModel model) {
-					SwingPanel p = owner;
-					if (p != null) p.buildContextMenu(b, params, model);
+					guard("onBeforeContextMenu", () -> {
+						SwingPanel p = owner;
+						if (p != null) p.buildContextMenu(b, params, model);
+					});
 				}
 
 				@Override
 				public boolean onContextMenuCommand(CefBrowser b, CefFrame frame, CefContextMenuParams params,
 				                                    int commandId, int eventFlags) {
-					SwingPanel p = owner;
-					return p != null && p.onContextMenuCommand(b, params, commandId);
+					return guard("onContextMenuCommand", false, () -> {
+						SwingPanel p = owner;
+						return p != null && p.onContextMenuCommand(b, params, commandId);
+					});
+				}
+			});
+
+			// JCEF's CefClient.onGotFocus() calls browser.setFocus(true), and on macOS
+			// Chromium answers that with another OnGotFocus, so they recurse until the
+			// AppKit thread's stack runs out (bare "Exception in thread "AppKit Thread""
+			// messages).  The browser already has focus then, so refuse that request.
+			client.addFocusHandler(new CefFocusHandlerAdapter() {
+				@Override
+				public boolean onSetFocus(CefBrowser b, FocusSource source) {
+					return guard("onSetFocus", false, Session::insideGotFocus);
 				}
 			});
 
@@ -840,11 +909,13 @@ public class SwingPanel extends JPanel {
 				public boolean onJSDialog(CefBrowser b, String originUrl, JSDialogType dialogType,
 				                          String messageText, String defaultPromptText,
 				                          CefJSDialogCallback callback, BoolRef suppressMessage) {
-					SwingPanel p = owner;
-					if (p == null) return false;
-					// Show it after returning: the callback may be run later
-					SwingUtilities.invokeLater(() -> p.onJSDialog(dialogType, messageText, defaultPromptText, callback));
-					return true;
+					return guard("onJSDialog", false, () -> {
+						SwingPanel p = owner;
+						if (p == null) return false;
+						// Show it after returning: the callback may be run later
+						SwingUtilities.invokeLater(() -> p.onJSDialog(dialogType, messageText, defaultPromptText, callback));
+						return true;
+					});
 				}
 			});
 
@@ -852,18 +923,22 @@ public class SwingPanel extends JPanel {
 				@Override
 				public boolean onBeforeDownload(CefBrowser b, CefDownloadItem item, String suggestedName,
 				                                CefBeforeDownloadCallback callback) {
-					SwingPanel p = owner;
-					if (p == null) return false;
-					SwingUtilities.invokeLater(() -> p.onBeforeDownload(suggestedName, callback));
-					return true;
+					return guard("onBeforeDownload", false, () -> {
+						SwingPanel p = owner;
+						if (p == null) return false;
+						SwingUtilities.invokeLater(() -> p.onBeforeDownload(suggestedName, callback));
+						return true;
+					});
 				}
 
 				@Override
 				public void onDownloadUpdated(CefBrowser b, CefDownloadItem item, CefDownloadItemCallback callback) {
-					if (item.isComplete())
-						logger.info("CyBrowser: downloaded "+item.getURL()+" to "+item.getFullPath());
-					else if (item.isCanceled())
-						logger.info("CyBrowser: download of "+item.getURL()+" canceled");
+					guard("onDownloadUpdated", () -> {
+						if (item.isComplete())
+							logger.info("CyBrowser: downloaded "+item.getURL()+" to "+item.getFullPath());
+						else if (item.isCanceled())
+							logger.info("CyBrowser: download of "+item.getURL()+" canceled");
+					});
 				}
 			});
 		}
@@ -882,21 +957,29 @@ public class SwingPanel extends JPanel {
 
 		@Override
 		public boolean open(CefRequest request, BoolRef handleRequest, CefCallback callback) {
-			handleRequest.set(true);
-			return true;
+			return Session.guard("open", false, () -> {
+				handleRequest.set(true);
+				return true;
+			});
 		}
 
 		@Override
 		public void getResponseHeaders(CefResponse response, IntRef responseLength, StringRef redirectUrl) {
-			response.setStatus(status);
-			response.setStatusText(status == 200 ? "OK" : "Not Found");
-			response.setMimeType("text/html");
-			response.setHeaderByName("Content-Type", "text/html; charset=utf-8", true);
-			responseLength.set(data.length);
+			Session.guard("getResponseHeaders", () -> {
+				response.setStatus(status);
+				response.setStatusText(status == 200 ? "OK" : "Not Found");
+				response.setMimeType("text/html");
+				response.setHeaderByName("Content-Type", "text/html; charset=utf-8", true);
+				responseLength.set(data.length);
+			});
 		}
 
 		@Override
 		public boolean read(byte[] dataOut, int bytesToRead, IntRef bytesRead, CefResourceReadCallback callback) {
+			return Session.guard("read", false, () -> doRead(dataOut, bytesToRead, bytesRead));
+		}
+
+		private boolean doRead(byte[] dataOut, int bytesToRead, IntRef bytesRead) {
 			if (offset >= data.length) {
 				bytesRead.set(0);
 				return false;

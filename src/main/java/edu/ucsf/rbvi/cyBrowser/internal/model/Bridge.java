@@ -160,7 +160,7 @@ public class Bridge extends CefMessageRouterHandlerAdapter {
 					return true;
 			}
 			callback.success("");
-		} catch (Exception e) {
+		} catch (Throwable e) {
 			logger.error("CyBrowser: error in cybrowser."+method+": "+e.getMessage());
 			callback.failure(500, String.valueOf(e.getMessage()));
 		}
