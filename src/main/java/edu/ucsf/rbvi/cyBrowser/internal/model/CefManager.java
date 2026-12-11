@@ -156,6 +156,7 @@ public class CefManager {
 
 			try {
 				progress("Starting the browser engine", -1);
+				openAWTInternals();
 				CefApp a = getBuilder().build();
 				if (shutdown) {  // the app stopped while we were starting
 					a.dispose();
@@ -171,6 +172,29 @@ public class CefManager {
 				logger.error("CyBrowser: unable to start Chromium: "+msg, e);
 				throw new IllegalStateException("Chromium failed to start: "+msg, e);
 			}
+		}
+	}
+
+	/**
+	 * On macOS JCEF finds the native window through AWT internals (sun.awt.AWTAccessor,
+	 * sun.lwawt.*), which java.desktop doesn't export, so it fails with an
+	 * IllegalAccessError unless the JVM was started with --add-opens for them.
+	 * Cytoscape's launchers open java.lang to unnamed modules (which our bundle's
+	 * classes are in), so open the packages ourselves.
+	 */
+	private static void openAWTInternals() {
+		if (!System.getProperty("os.name", "").toLowerCase().startsWith("mac"))
+			return;
+		Module desktop = java.awt.Component.class.getModule();
+		try {
+			java.lang.reflect.Method open = Module.class.getDeclaredMethod("implAddOpensToAllUnnamed", String.class);
+			open.setAccessible(true);
+			for (String pkg: new String[] { "sun.awt", "sun.lwawt", "sun.lwawt.macosx" })
+				open.invoke(desktop, pkg);
+		} catch (Throwable e) {
+			logger.warn("CyBrowser: unable to open java.desktop internals for JCEF ("+e+"). If the browser fails, "+
+			            "start Cytoscape with --add-opens java.desktop/sun.awt=ALL-UNNAMED "+
+			            "--add-opens java.desktop/sun.lwawt=ALL-UNNAMED --add-opens java.desktop/sun.lwawt.macosx=ALL-UNNAMED");
 		}
 	}
 
