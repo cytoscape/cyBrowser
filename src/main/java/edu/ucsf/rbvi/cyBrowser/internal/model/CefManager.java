@@ -11,6 +11,7 @@ import org.cef.CefApp;
 import org.cef.CefClient;
 import org.cef.CefSettings;
 import org.cytoscape.application.CyUserLog;
+import org.cytoscape.work.TaskMonitor;
 
 import me.friwi.jcefmaven.CefAppBuilder;
 import me.friwi.jcefmaven.CefBuildInfo;
@@ -25,10 +26,10 @@ import me.friwi.jcefmaven.MavenCefAppHandlerAdapter;
  * (app updated or reinstalled) the browser is unavailable until Cytoscape is
  * restarted.
  *
- * The platform natives are bundled in the app jar (jcef-natives-*); jcefmaven
- * extracts them once into the app's configuration directory.  Extraction is
- * kicked off in the background when the app starts ({@link #installAsync()}) so
- * that opening the first browser doesn't stall the UI.
+ * The platform natives (~150 MB) aren't in the app jar: the first time a
+ * browser is opened, jcefmaven downloads the ones for this platform (from
+ * GitHub or Maven Central) and extracts them into app-data/cyBrowser, once per
+ * JCEF version.  The download is reported through the opening task's monitor.
  */
 public class CefManager {
 	private static final Logger logger = Logger.getLogger(CyUserLog.NAME);
@@ -47,7 +48,8 @@ public class CefManager {
 
 	private CefAppBuilder builder = null;
 	private volatile CefApp app = null;
-	private Throwable failure = null;
+	private Throwable failure = null;  // Chromium failed to start: final for this JVM
+	private volatile TaskMonitor monitor = null;  // reports download progress
 	private volatile boolean shutdown = false;
 
 	/**
@@ -61,29 +63,13 @@ public class CefManager {
 	}
 
 	/**
-	 * Extract the natives in a background thread (a no-op once they're installed).
+	 * Return the Chromium app, downloading and starting it if needed.  The first
+	 * call can take minutes (download), so call it from a task, off the EDT: the
+	 * Chromium message loop itself runs on the EDT.
+	 *
+	 * @param taskMonitor where to report download progress, or null
 	 */
-	public void installAsync() {
-		Thread t = new Thread(() -> {
-			try {
-				synchronized (lock) {
-					if (failure == null && !shutdown)
-						getBuilder().install();
-				}
-			} catch (Throwable e) {
-				logger.error("CyBrowser: unable to install Chromium: "+e.getMessage(), e);
-			}
-		}, "CyBrowser-jcef-install");
-		t.setDaemon(true);
-		t.start();
-	}
-
-	/**
-	 * Return the Chromium app, initializing it if needed.  The first call can
-	 * take a while (extraction and startup), so call it off the EDT when you can:
-	 * the Chromium message loop itself runs on the EDT.
-	 */
-	public CefApp getApp() {
+	public CefApp getApp(TaskMonitor taskMonitor) {
 		synchronized (lock) {
 			if (shutdown)
 				throw new IllegalStateException("CyBrowser has been stopped; restart Cytoscape to use it again");
@@ -91,6 +77,21 @@ public class CefManager {
 				return app;
 			if (failure != null)
 				throw new IllegalStateException("Chromium failed to start: "+failure.getMessage(), failure);
+
+			// Download/extract first, on its own: a failure here (no network, say)
+			// can be retried, and jcefmaven's build() would hang if its own install
+			// step had failed before
+			monitor = taskMonitor;
+			try {
+				getBuilder().install();
+			} catch (Throwable e) {
+				logger.error("CyBrowser: unable to download Chromium: "+e.getMessage(), e);
+				throw new IllegalStateException("Unable to download the Chromium browser engine: "+e.getMessage()+
+				                                ".  Check your internet connection and try again.", e);
+			} finally {
+				monitor = null;
+			}
+
 			try {
 				app = getBuilder().build();
 				return app;
@@ -103,6 +104,10 @@ public class CefManager {
 				throw new IllegalStateException("Chromium failed to start: "+msg, e);
 			}
 		}
+	}
+
+	public CefApp getApp() {
+		return getApp(null);
 	}
 
 	public CefClient createClient() {
@@ -155,10 +160,27 @@ public class CefManager {
 		CefAppBuilder b = new CefAppBuilder();
 		b.setInstallDir(installDir);
 		b.setProgressHandler((state, percent) -> {
-			if (state == EnumProgress.EXTRACTING)
-				logger.info("CyBrowser: extracting Chromium into "+installDir+" (first run only)");
-			else if (state == EnumProgress.INITIALIZED)
-				logger.info("CyBrowser: Chromium "+releaseTag+" started");
+			TaskMonitor tm = monitor;
+			switch (state) {
+				case DOWNLOADING:
+					if (tm != null) {
+						tm.setStatusMessage("Downloading the Chromium browser engine (first use only, about 150 MB)");
+						if (percent >= 0) tm.setProgress(percent / 100.0);
+					}
+					break;
+				case EXTRACTING:
+					logger.info("CyBrowser: extracting Chromium into "+installDir);
+					if (tm != null) {
+						tm.setStatusMessage("Installing the Chromium browser engine");
+						tm.setProgress(-1);
+					}
+					break;
+				case INITIALIZED:
+					logger.info("CyBrowser: Chromium "+releaseTag+" started");
+					break;
+				default:
+					break;
+			}
 		});
 
 		CefSettings settings = b.getCefSettings();

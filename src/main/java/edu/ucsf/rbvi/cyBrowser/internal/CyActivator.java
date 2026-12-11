@@ -77,13 +77,11 @@ public class CyActivator extends AbstractCyActivator {
 		String version = bc.getBundle().getVersion().toString();
 		manager.setVersion(version);
 
-		// Chromium: extract the bundled natives now (once) so the first browser opens quickly
+		// Chromium: downloaded and started when the first browser opens
 		CyApplicationConfiguration appConfig = getService(bc, CyApplicationConfiguration.class);
 		File appDir = appConfig.getAppConfigurationDirectoryLocation(CyActivator.class);
 		cefManager = new CefManager(appDir, version);
 		manager.setCefManager(cefManager);
-		if (haveGUI)
-			cefManager.installAsync();
 
 		IconManager iconManager = getService(bc, IconManager.class);
 		Font iconFont = IconUtil.getIconFont(LARGE_ICON_FONT_SIZE);
