@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javafx.application.Platform;
 import javafx.scene.web.WebEngine;
@@ -38,6 +39,17 @@ public class Bridge {
 	private List<JSListener> listeners;
 
 	final Logger logger = Logger.getLogger(CyUserLog.NAME);
+
+	// Shared pool for running commands off the JavaFX thread.  A cached pool
+	// reuses idle threads (which exit after 60s) so we don't leak a thread per
+	// command, while still letting commands run concurrently.  Daemon threads
+	// so they never hold up Cytoscape shutdown.
+	private static final AtomicInteger threadCount = new AtomicInteger();
+	private static final ExecutorService COMMAND_EXECUTOR = Executors.newCachedThreadPool(r -> {
+		Thread t = new Thread(r, "CyBrowser-command-" + threadCount.incrementAndGet());
+		t.setDaemon(true);
+		return t;
+	});
 	
 	public Bridge(final WebEngine engine, final CyServiceRegistrar registrar, final SwingBrowser parent) {
 		this.engine = engine;
@@ -72,8 +84,7 @@ public class Bridge {
 				}
 		};
 
-		ExecutorService executorService = Executors.newSingleThreadExecutor();
-		executorService.submit(runnableTask);
+		COMMAND_EXECUTOR.submit(runnableTask);
 		/*
 		if (SwingUtilities.isEventDispatchThread()) {
 			runnableTask.run();
